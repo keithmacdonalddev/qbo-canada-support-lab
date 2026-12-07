@@ -16,6 +16,10 @@ This conversion explanation only fits if the item was **not** inventory-tracked 
 
 **Customer evidence, reviewed 2026-12-07:** the customer's account report for the product shows only two Inventory Asset entries, the Nov 20, 2026 starting value and one later invoice. The 160 earlier invoices, from Nov 2023, posted only to sales income. The product was therefore not inventory-tracked before the API-associated conversion, matching tests H/M. Invoice quantity columns made the earlier history look tracked.
 
+**Parent products (2026-12-07):** in this company the API refused a sub-product under a product (HTTP 400, code 700, "Parent Reference Invalid : Select a category"). Settings show no variants option; the New menu offers Service, Inventory, Non-inventory and Bundle. Product search matches name, SKU or category. Item 83 "ZZ InvStart Parent T" (Non-inventory) was left unused.
+
+**Known conversion for comparison in internal audit tools:** company 9130357222392856, item 73, API update intuit_tid 1-6b17278f-3e2c82627fa3e8ae65c9174f at 2026-12-07 21:39:28 UTC (Non-inventory to Inventory), resulting START transaction 12758.
+
 ## API matrix
 
 Each test used a new item: Inventory, 10 units at $5.00 as of 2026-12-01, then one Sales Receipt for 2 units on 2026-12-02. Every API call returned HTTP 200 unless stated otherwise.
