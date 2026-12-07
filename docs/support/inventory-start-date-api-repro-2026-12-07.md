@@ -18,6 +18,8 @@ This conversion explanation only fits if the item was **not** inventory-tracked 
 
 **Parent products (2026-12-07):** in this company the API refused a sub-product under a product (HTTP 400, code 700, "Parent Reference Invalid : Select a category"). Settings show no variants option; the New menu offers Service, Inventory, Non-inventory and Bundle. Product search matches name, SKU or category. Item 83 "ZZ InvStart Parent T" (Non-inventory) was left unused.
 
+**Screen conversion, 2026-12-07 (decisive comparison):** products 84 "ZZ InvStart UI V" (Non-inventory) and 85 "ZZ InvStart UI W" (Service), each with a Dec 2 sale, were converted to Inventory in the normal QuickBooks product screen (27 @ 15.50, as of 07/12/2026). Each save created a new START (12876 at 22:53:36 UTC; 12877 at 22:54:42 UTC), the same result as the API. The internal audit context for these screen saves showed userAgent `make-fetch-happen/8.0.14`, a plain UUID intuitTid, no `originalAssetAlias`, and remoteAddress 54.189.151.106. The customer's records have the same pattern, and their second item edit came from that same address. Public-API writes instead showed `Intuit-OAuthClient-JS`, a `1-…` tid and `originalAssetAlias: external.idg…`. Conclusion: the customer's Nov 20 conversion was most likely made by a person in the QuickBooks screen (the custom-role user), not by a third-party app. The app ID on those records is presumably QuickBooks' own web app; compare APP_ASSET_ID to confirm.
+
 **Known conversion for comparison in internal audit tools:** company 9130357222392856, item 73, API update intuit_tid 1-6b17278f-3e2c82627fa3e8ae65c9174f at 2026-12-07 21:39:28 UTC (Non-inventory to Inventory), resulting START transaction 12758.
 
 ## API matrix
