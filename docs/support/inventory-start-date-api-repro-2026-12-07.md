@@ -14,6 +14,8 @@ For an item that was already tracked, no API update we sent created a new starti
 
 This conversion explanation only fits if the item was **not** inventory-tracked before the new starting value. If the customer's Inventory Valuation Detail (All dates) shows the 2023 sales with COGS before the November starting value, this explanation is wrong for that customer. Every path we tested for an already-tracked item (below) produced an adjustment or nothing, never a second starting value. That state would then be one the public API and screens did not produce for us, which supports escalation as a possible QuickBooks defect or data issue. This is behaviour we observed, not documented Intuit behaviour or a confirmed defect.
 
+**Customer evidence, reviewed 2026-12-07:** the customer's account report for the product shows only two Inventory Asset entries, the Nov 20, 2026 starting value and one later invoice. The 160 earlier invoices, from Nov 2023, posted only to sales income. The product was therefore not inventory-tracked before the API-associated conversion, matching tests H/M. Invoice quantity columns made the earlier history look tracked.
+
 ## API matrix
 
 Each test used a new item: Inventory, 10 units at $5.00 as of 2026-12-01, then one Sales Receipt for 2 units on 2026-12-02. Every API call returned HTTP 200 unless stated otherwise.
