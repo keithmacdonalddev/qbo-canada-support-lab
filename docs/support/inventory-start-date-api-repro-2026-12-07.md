@@ -20,6 +20,12 @@ This conversion explanation only fits if the item was **not** inventory-tracked 
 
 **Screen conversion, 2026-12-07 (decisive comparison):** products 84 "ZZ InvStart UI V" (Non-inventory) and 85 "ZZ InvStart UI W" (Service), each with a Dec 2 sale, were converted to Inventory in the normal QuickBooks product screen (27 @ 15.50, as of 07/12/2026). Each save created a new START (12876 at 22:53:36 UTC; 12877 at 22:54:42 UTC), the same result as the API. The internal audit context for these screen saves showed userAgent `make-fetch-happen/8.0.14`, a plain UUID intuitTid, no `originalAssetAlias`, and remoteAddress 54.189.151.106. The customer's records have the same pattern, and their second item edit came from that same address. Public-API writes instead showed `Intuit-OAuthClient-JS`, a `1-…` tid and `originalAssetAlias: external.idg…`. Conclusion: the customer's Nov 20 conversion was most likely made by a person in the QuickBooks screen (the custom-role user), not by a third-party app. The app ID on those records is presumably QuickBooks' own web app; compare APP_ASSET_ID to confirm.
 
+**Follow-up 2026-12-09: ruling out "it was tracked, then reset".** An Inventory product cannot be changed to another type, so it cannot have been tracked in 2023, switched off and switched back on in November:
+- Screen: for "ZZ InvStart Repro G" (70, 8 on hand) and "ZZ InvStart Repro B" (66, 0 on hand) the Item type list greys out Service, Non-inventory item and Bundle. Batch actions offer no type change (Make inactive, Reorder, Adjust quantity, Adjust starting value, Assign category, Add to sales order). Terra runs `bf7-c958a4fc…`, `bf7-53594798…` (gpt-6.1-terra, medium), no saves.
+- API at 0 on hand (item 66, after zeroing stock with Inventory Adjust 12878 dated 2026-12-09): Type NonInventory and Type Service both refused, HTTP 400 code 2120 ("Item of type Inventory cannot be changed to Noninventory/Service item type"). `results/B-zero-type.json`.
+- A sale made while a product was untracked keeps no inventory entries after conversion. Journal report, 2026-12-02: receipt 12757 (H, sold while Non-inventory, now Inventory) has only Undeposited Funds, Sales of Product Income and GST/HST; receipts 12741 (A) and 12752 (G), sold while tracked, also have Inventory Asset credit 10.00 and Cost of Goods Sold debit 10.00.
+- Non-inventory versus Service cannot be told apart from the customer's books: both post a sale only to income, and the customer-facing audit log shows no before/after type. Only the internal product record (14671's ADD and its 2026-11-20 16:53:19 UTC EDIT) shows which. Compare with test products 84 (created Non-inventory) and 85 (created Service).
+
 **Known conversion for comparison in internal audit tools:** company 9130357222392856, item 73, API update intuit_tid 1-6b17278f-3e2c82627fa3e8ae65c9174f at 2026-12-07 21:39:28 UTC (Non-inventory to Inventory), resulting START transaction 12758.
 
 ## API matrix
@@ -73,6 +79,7 @@ The customer-facing Audit log shows the API changes under the person who authori
 - Items 64–82 "ZZ InvStart Repro A–S" and one Sales Receipt each, dated 2026-12-02, deposited to Undeposited Funds, Exempt.
 - Starting values, and the adjustments listed above, dated 2026-12-07.
 - The M starting value was moved to 03/12/2026 in the screen test.
+- 2026-12-09: Inventory Adjust 12878 (−8 @ 5.00) dated 2026-12-09 zeroed item B (66) for the 0-on-hand type test.
 
 Local evidence (Git-ignored): `artifacts/inv-start-repro-20261207/` (scripts, `api-log.jsonl` with every request/response and intuit_tid, `results/*.json`) and the Terra screenshots under `artifacts/terra-live/bf7-8acbd962…`, `bf7-0b9ff144…`, `bf7-0eb7d6c8…`, `bf7-afc9b71d…`.
 
