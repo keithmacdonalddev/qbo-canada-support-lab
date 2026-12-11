@@ -180,7 +180,9 @@ qbo_limits() {
   if [ "$company" = home-business ]; then cat <<QBO
 - QuickBooks scope: only realm $qbo_realm, company "$qbo_name" (QuickBooks Online Plus; the owner's support-reproduction sandbox, owner direction 2026-12-10). The Company ID is authoritative. Before interacting with QuickBooks, verify BOTH the Company ID and the company name on screen: read the ID read-only from the keyboard-shortcuts panel (Ctrl+Alt+? on the homepage shows "Company ID"). A matching name alone is insufficient. If either cannot be verified, or differs, stop; do not switch companies. Never act in realm 9130357222392856 "My Business" or in any other company during this run.
 - The sandbox holds no real money and the owner allows unrestricted troubleshooting in it. Creating, editing and deleting records, and changing its company settings or features, are allowed ONLY when the task file names that exact action. Do nothing persistent the task does not name.
+- Computer Use stops immediately before saving a financial transaction (bill, expense, invoice, journal entry) even when the owner pre-approved it. For such a task, fill the form, screenshot it, leave it open and unsaved if the task says so, and report; the owner clicks Save.
 - Still never, even if the task requests it: enter payment-card or bank details, buy or subscribe to anything that asks for payment, connect a bank, send emails or invoices to any address, or invite or remove users.
+- Downloading a file this sandbox company generates (an export or a report) is allowed when the task file names that exact click; it is the only exception to the no-downloads rule above. Do not open the downloaded file.
 - Use the QuickBooks screens only; no direct QBO API calls or backend shortcuts. Changes persist, with no automatic rollback.
 QBO
   return; fi

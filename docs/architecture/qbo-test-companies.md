@@ -22,8 +22,8 @@ Why it exists: some screens differ by edition. The first case was the project **
 Working rules:
 
 - Verify the Company ID **and** the name before acting. Read the ID from the keyboard-shortcuts panel (Ctrl+Alt+? on the homepage). A QuickBooks browser profile shows one company at a time, so a tab can silently be on the other company.
-- Browser work still goes to GPT-6.1 Terra with a precise task, as for any browser work. Use the owner's Chrome (`--chrome`), or Computer Use (`--desktop`) when a native browser dialog such as the print preview has to be seen. The dedicated AI Intuit account has no access to this company, so `qbo-session.cjs` and the `qbo-ops` browser do not apply.
-- The runner's sandbox profile lets a task name record and setting changes. It still refuses payment details, purchases, bank connections, emails to any address and user invitations, because those reach outside the company.
+- Browser work still goes to GPT-6.1 Terra with a precise task, as for any browser work. Use Computer Use (`--desktop`), which drives the owner's Chrome with the real mouse and keyboard and can see native dialogs such as the print preview; the owner should leave Chrome alone during a run. The Chrome-plugin route (`--chrome`) failed on 2026-12-10 with "Chrome browser access host was unavailable". The dedicated AI Intuit account has no access to this company, so `qbo-session.cjs` and the `qbo-ops` browser do not apply.
+- The runner's sandbox profile lets a task name record and setting changes. Computer Use still will not save a financial transaction (bill, expense, invoice) without the owner confirming at that moment, even though the owner pre-approved it; suppliers and accounts were created without that stop. It also refuses payment details, purchases, payment flows, bank connections, emails to any address and user invitations, because those reach outside the company.
 - Prefix test records with `ZZ` and list them in the case write-up under `docs/support/`.
 - The app's accountant, banking operator, calendar and coverage measures are for My Business only. Nothing in the app reads or writes Home Business.
 
