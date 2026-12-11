@@ -137,6 +137,39 @@ function QuickBooksSection() {
   )
 }
 
+// The owner's second test company (owner direction, 2026-12-10). It is a fixed
+// reference entry: the lab holds no connection to it and never reads or writes
+// it. Registry: docs/architecture/qbo-test-companies.md.
+const SANDBOX_COMPANY = {
+  name: 'Home Business',
+  companyId: '9130357635623236',
+  edition: 'QuickBooks Online Plus',
+}
+
+function SandboxSection() {
+  return (
+    <Panel title="Support sandbox company" description="A second test company for recreating customer issues by hand.">
+      <Headline
+        tone="muted"
+        title={`${SANDBOX_COMPANY.name} is not connected to the lab`}
+        detail="Open it in QuickBooks in your own browser. The accountant, banking and coverage never touch it."
+      />
+      <dl className="divide-y divide-[var(--line)] border-t border-[var(--line)] px-5 py-1">
+        <FactRow label="Company">{SANDBOX_COMPANY.name}</FactRow>
+        <FactRow label="Edition">{SANDBOX_COMPANY.edition}</FactRow>
+        <FactRow label="Company ID">
+          <span className="inline-flex items-center gap-1.5"><span className="font-mono text-[12.5px] tabular">{SANDBOX_COMPANY.companyId}</span><CopyButton value={SANDBOX_COMPANY.companyId} label="Copy company ID" /></span>
+        </FactRow>
+        <FactRow label="Use it for">Issues that depend on the Plus edition, and tests that should stay out of the main company</FactRow>
+        <FactRow label="Limits">None. Records and settings can be changed freely</FactRow>
+      </dl>
+      <p className="border-t border-[var(--line)] px-5 py-3 text-[12.5px] text-[var(--ink-3)]">
+        Do not use Connect company for it while signed in here: the lab holds one company at a time and would drop the main one.
+      </p>
+    </Panel>
+  )
+}
+
 function ApiKeyForm({ config, onChanged }) {
   const [value, setValue] = useState('')
   const [saving, setSaving] = useState(false)
@@ -334,6 +367,7 @@ export default function Settings() {
       <div className="mx-auto flex max-w-[760px] flex-col gap-5">
         <PageHeader title="Settings" description="How the lab reaches QuickBooks and the assistant." />
         <QuickBooksSection />
+        <SandboxSection />
         <AssistantSection />
         <AccountSection />
         <DisconnectSection />

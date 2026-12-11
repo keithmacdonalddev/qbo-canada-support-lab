@@ -1,5 +1,9 @@
 # Codex Project Memory
 
+## Second test company: Home Business sandbox (2026-12-10)
+
+Owner direction: Home Business, company ID 9130357635623236, QuickBooks Online Plus, is a support-reproduction sandbox with no limits on record or setting changes; it holds no real money. It is open in the owner's own Chrome (the dedicated AI account has no access) and has no API connection. Do not connect it through the owner's app account: the OAuth callback would revoke the My Business connection. My Business rules are unchanged. Registry and runner option: docs/architecture/qbo-test-companies.md.
+
 ## Direct filed-return conflict and native stop (2026-10-17T05:40:56Z)
 
 Direct authenticated QBO UI inspection of Production company ending 2856 lists GST/HST periods including July–September 2023 under Filed. The matching dated GST/HST Summary Report was opened read-only; this does not prove CRA submission. This contradicts the older normalized filedReturns:false fact, whose actual owner reply remains preserved privately. All further backdated writes are held pending owner classification of the filing records. Do not reuse the old no-filed-return assertion. No filing, unfiling, payment or preference action was taken.

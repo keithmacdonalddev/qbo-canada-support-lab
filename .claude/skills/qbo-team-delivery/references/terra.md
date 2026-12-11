@@ -35,7 +35,7 @@ For the shared `qbo-ops` production browser, use [the common session command](..
 ## Choose a route
 
 - **Saved screenshots:** use the read-only Codex companion with `--model gpt-6.1-terra --effort medium` and screenshot paths in the prompt. This needs no live runner or full-access session.
-- **Live:** from the canonical `C:/Projects/qbo` checkout, use Git Bash and `bash .claude/skills/qbo-team-delivery/scripts/terra-live.sh [--flow|--desktop|--chrome] <run-name> <prompt-file> [medium|high]`. Paths are relative to the repo root. Start it in the background using the hidden launch route required by `AGENTS.md`; never use `exec_command` on Windows. The runner uses `codex exec -s danger-full-access` without approval prompts and disables Codex memories for this run. This is a privileged session, not a sandbox or a grant of live-write authority.
+- **Live:** from the canonical `C:/Projects/qbo` checkout, use Git Bash and `bash .claude/skills/qbo-team-delivery/scripts/terra-live.sh [--flow|--desktop|--chrome] [--company my-business|home-business] <run-name> <prompt-file> [medium|high]`. Paths are relative to the repo root. Start it in the background using the hidden launch route required by `AGENTS.md`; never use `exec_command` on Windows. The runner uses `codex exec -s danger-full-access` without approval prompts and disables Codex memories for this run. This is a privileged session, not a sandbox or a grant of live-write authority.
 
 | Mode | Intended use | Data boundary |
 | --- | --- | --- |
@@ -52,12 +52,14 @@ The task file should name the app/window, route, exact actions, expected on-scre
 
 These limits apply in all modes, including **`--chrome` and `--desktop`**:
 
-- **Only realm `9130357222392856`, company “My Business”.** Before company-scoped actions, verify the realm in the URL or visible company context **and the company name on screen**. If either is missing or different, stop; do not switch companies.
+- **Only realm `9130357222392856`, company “My Business”**, unless the run is started with `--company home-business` (see below). Before company-scoped actions, verify the realm in the URL or visible company context **and the company name on screen**. If either is missing or different, stop; do not switch companies.
 - **Never change company settings, subscriptions, users, billing, payroll, connected apps or bank connections. Never pay, send emails or invoices to customers, or delete records not created by this run**, even if the task asks. Simulated books still persist.
 - **Uploads, matching, adding, excluding, bank rules and reconciliation require the task file to name that exact action, account and period.** Verify all three before acting. “Test banking” or “reconcile” alone is insufficient. This exception permits neither payments nor connection/settings changes; other uploads remain forbidden.
 - No external sends, purchases, trades, money movement, account authorization, security/privacy/sharing changes, or camera/mic/location consent. The main coding chat may use the dedicated AI login under the standing permission above; raw passwords/keys remain outside this bounded Terra task and its outputs. Signed-in sites outside the named app/company are read-only. No downloads except screenshots.
 - Do not edit/delete pre-existing records. Label run-created items `[Terra test]` where supported and record their IDs. Even edits/deletes of those items require an explicitly named task action. Never undo bookkeeping automatically as cleanup; report retained records and their IDs.
 - Browser/Computer Use confirmation requirements remain stop points. The coordinating agent's task is not the owner's confirmation. At a stop: do not click, screenshot, report “stopped at: …”, skip remaining task steps, then close what the run opened and report the action ledger.
+
+**Home Business sandbox (`--company home-business`, owner direction 2026-12-10).** Realm `9130357635623236`, QuickBooks Online Plus, the owner's support-reproduction sandbox ([registry](../../../../docs/architecture/qbo-test-companies.md)). It is open only in the owner's Chrome, so the runner accepts it only with `--chrome` or `--desktop` and replaces the QuickBooks stop list for that run: record creates, edits and deletes and company setting or feature changes are allowed **when the task names the exact action**; payment details, purchases, bank connections, emails to any address and user invitations stay forbidden; My Business must not be touched in the same run. The task contract above still applies in full.
 
 For a first observational check, the prompt could say: “Open Test Data Lab at http://localhost:5173/, inspect the Company page at desktop width, and report overlapping text or missing next actions. Do not submit messages or change any data.” Use the default look mode. Writing this task does not authorize running it during a read-only coding assignment.
 

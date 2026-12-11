@@ -45,6 +45,8 @@ Nov4 direct password entry succeeded without a code at20:59:46. The installed no
 
 The target is Production **My Business**, company ID ending **2856**, using the owner's dedicated AI Intuit account. Verify the signed-in identity and exact company before company-scoped work. The API OAuth connection is independent. Standing login permission does not authorize new bookkeeping, account administration, OAuth reconnects or service changes.
 
+A second company, **Home Business** (company ID ending **3236**, QuickBooks Online Plus), is the owner's support-reproduction sandbox since 2026-12-10. It is reached through the owner's own Chrome, not this shared browser, because the dedicated AI account has no access to it. Its rules and runner option are in [the test company registry](qbo-test-companies.md). Everything below describes My Business.
+
 Use the shared `qbo-ops` browser/profile for coordinated native work. The parent-side deterministic credential/sign-in broker need not depend on a credential wrapper: acquire the existing shared browser lease (`acquireSessionLease` from `backend/src/modules/qbo-browser-session.js`) before operating it, retain it through sign-in and the actual task, and release only your own lease after cleanup. Do not take over another active or uncertain session, delete locks or launch conflicting browser work. Keep local app inspection in its separate owned session.
 
 ## Optional existing coordinated sign-in runner

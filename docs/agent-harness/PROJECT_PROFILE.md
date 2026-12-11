@@ -53,6 +53,7 @@ For documentation changes, inspect references, instruction consistency, supporte
 ## Project safeguards
 
 - Treat connected-company actions as potentially real operations. Never infer sandbox safety from the word test in the product name.
+- Two QuickBooks companies exist: the connected flagship My Business and the unconnected Home Business support sandbox (owner direction 2026-12-10). Their different rules are in [the test company registry](../architecture/qbo-test-companies.md); confirm which one a task means.
 - Do not run Phase 0 scripts, seed/generate/issue-pack/AI execution, checkpoint, OAuth, or key-saving routes without the existing target-specific authorization.
 - Backend startup connects MongoDB. Legacy startup seeding and stale-job rewrites are conditional on server configuration, not unconditional.
 - Keep AI writes behind the app approval/tool contracts and company scope. Preserve the canonical-checkout and main/master branch policy.

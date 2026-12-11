@@ -21,4 +21,6 @@ Durable decisions (2026-05-28):
 - Production is LIVE (2026-05-28): a REAL QBO Advanced Canada company is connected. `.env` is `QBO_ENVIRONMENT=production`; the OAuth callback used an ngrok reserved-domain tunnel to the local backend (port 3001) — frontend stayed on localhost:5173 with no code change. Tunnel only needed during connect/reconnect.
 - Dashboard split (completed 2026-05-28, reviewed by both safety and implementation reviewers): Dashboard = read-only awareness; write actions live under `/lab` Lab Tools. Production guard `backend/src/middleware/productionGuard.js` gates `seed`/`generate`/`issuepacks` write routes unless production intent is confirmed. Follow-ups: AI plan-execution writes are not yet guarded; multicurrency remains planned but unbuilt.
 
+- Second test company (2026-12-10, owner direction): **Home Business**, company ID `9130357635623236`, QuickBooks Online Plus, is the support-reproduction sandbox with no limits on record or setting changes. It is open in the owner's Chrome, not `qbo-ops`, and is not connected to the app's API (connecting it through the owner's app account would revoke My Business). Terra: `terra-live.sh --chrome|--desktop --company home-business`. Registry: `docs/architecture/qbo-test-companies.md`.
+
 Do not store secrets, raw QBO data, private customer details, or raw API responses in this memory.

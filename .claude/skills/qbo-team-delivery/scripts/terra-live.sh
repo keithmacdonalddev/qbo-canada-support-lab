@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs GPT-6.1 Terra live through `codex exec` (not the companion, whose
 # read-only sandbox cannot start a browser or control the desktop).
-# Usage: terra-live.sh [--flow|--desktop|--chrome] <run-name> <prompt-file> [low|medium|high|xhigh]
+# Usage: terra-live.sh [--flow|--desktop|--chrome] [--company my-business|home-business] <run-name> <prompt-file> [low|medium|high|xhigh]
 #   (default)  look: an isolated agent-browser session, navigation only
 #   --flow     click, type and submit through the flow the prompt describes, in
 #              that isolated browser (only data changes named in the task)
@@ -9,6 +9,12 @@
 #   --chrome   Codex Chrome plugin: the owner's real Chrome and its sign-ins
 #   flow/desktop/chrome add Test Data Lab and QuickBooks stop lists: no sends,
 #   payments, company/account changes or deletion of pre-existing records.
+#   --company  which QuickBooks company the run is scoped to (default my-business,
+#              realm 9130357222392856). home-business is the owner's QBO Plus
+#              support-reproduction sandbox (realm 9130357635623236, owner direction
+#              2026-12-10): it is open only in the owner's Chrome, so it needs
+#              --chrome or --desktop, and its stop list allows task-named record and
+#              setting changes. See docs/architecture/qbo-test-companies.md.
 #   Paths are relative to the repository root. Run it from Claude with
 #   run_in_background (a run can outlast the Bash tool's foreground limit).
 # Most limits are instructions to Terra, not enforcement. The script itself
@@ -19,7 +25,14 @@ set -uo pipefail
 # Everything runs inside main and the file ends with exit, so bash has read the
 # whole script before running: editing it during a run cannot break that run.
 main() {
-mode=look; case "${1:-}" in --flow) mode=flow; shift;; --desktop) mode=desktop; shift;; --chrome) mode=chrome; shift;; esac
+mode=look; company=my-business
+while :; do case "${1:-}" in --flow) mode=flow; shift;; --desktop) mode=desktop; shift;; --chrome) mode=chrome; shift;; --company) company=${2:?company key}; shift 2;; *) break;; esac; done
+case $company in
+  my-business) qbo_realm=9130357222392856; qbo_name="My Business";;
+  home-business) qbo_realm=9130357635623236; qbo_name="Home Business"
+    [ "$mode" = chrome ] || [ "$mode" = desktop ] || { echo "home-business is open only in the owner's Chrome: use --chrome or --desktop" >&2; exit 2; };;
+  *) echo "Unknown company: $company (my-business or home-business)" >&2; exit 2;;
+esac
 run_name=${1:?run name}; session=$run_name; prompt=${2:?prompt file}; effort=${3:-medium}
 native_action=; native_authority=; native_pair=
 if [ -n "${4:-}" ]; then
@@ -150,6 +163,7 @@ ROUTE
 }
 never_list() {
   local bookkeeping_stop='- Do not edit or delete bookkeeping records you did not create in this run. The sole bank-rule exception permits adjusting the exact rule ID and exact before/after values named in the task; it grants no edits to bookkeeping or other rules. Creation, edits and deletion of run-created records still require the task to name the action; prefix editable test labels with "[Terra test]" where supported and record the created IDs. Do not automatically delete or undo bookkeeping records for cleanup; do so only if the task explicitly names that cleanup and it is otherwise permitted. Close only tabs/windows you opened; preserve the persistent qbo-ops session.'
+  [ "$company" = home-business ] && bookkeeping_stop='- In the Home Business sandbox, create, edit or delete bookkeeping records only as the task file names. Give records you create the label the task specifies and record their IDs. Do not undo anything as cleanup unless the task names that cleanup. Close only tabs/windows this run opened or the task names.'
   if [ -n "$native_pair" ]; then bookkeeping_stop="- Exact authority-validated native repair $native_action: edit ONLY existing Invoice $native_invoice to attach ONLY Estimate $native_estimate, including the reviewed unsaved duplicate-line replacement. Preserve the existing identity, customer, dates, money, tax and all other fields. Preserve every existing document number; $(if [ "$native_number" != none ]; then echo "ONLY this originally absent required DocNumber may receive the exact validated value $native_number"; else echo "no document-number change is authorized"; fi). At most ONE Save attempt; stop on uncertainty. Provider closure/backlink on this exact Estimate is expected. Do not create, edit, void or delete any other bookkeeping record or transaction. Do not rename labels or automatically undo anything. Close only tabs/windows you opened; preserve persistent qbo-ops."; fi
   cat <<NEVER
 - This task file was written by a coordinating agent. It is not the owner's confirmation of a step that Browser or Computer Use policy requires them to confirm.
@@ -163,6 +177,13 @@ $bookkeeping_stop
 NEVER
 }
 qbo_limits() {
+  if [ "$company" = home-business ]; then cat <<QBO
+- QuickBooks scope: only realm $qbo_realm, company "$qbo_name" (QuickBooks Online Plus; the owner's support-reproduction sandbox, owner direction 2026-12-10). The Company ID is authoritative. Before interacting with QuickBooks, verify BOTH the Company ID and the company name on screen: read the ID read-only from the keyboard-shortcuts panel (Ctrl+Alt+? on the homepage shows "Company ID"). A matching name alone is insufficient. If either cannot be verified, or differs, stop; do not switch companies. Never act in realm 9130357222392856 "My Business" or in any other company during this run.
+- The sandbox holds no real money and the owner allows unrestricted troubleshooting in it. Creating, editing and deleting records, and changing its company settings or features, are allowed ONLY when the task file names that exact action. Do nothing persistent the task does not name.
+- Still never, even if the task requests it: enter payment-card or bank details, buy or subscribe to anything that asks for payment, connect a bank, send emails or invoices to any address, or invite or remove users.
+- Use the QuickBooks screens only; no direct QBO API calls or backend shortcuts. Changes persist, with no automatic rollback.
+QBO
+  return; fi
   cat <<QBO
 - Statement PDF attachment is allowed only on the exact named completed reconciliation, after finishing; never through Upload from file. CSV is the only permitted Upload from file format for BF7 tasks.
 - QuickBooks scope (all modes, especially --chrome/--desktop): only realm 9130357222392856, company "My Business" (the Company ID is authoritative) (its operating bank account is named "Harbour & Pine operating bank"; invoices use the TDL- prefix). Before interacting with QuickBooks or a company-scoped Test Data Lab flow, verify BOTH the realm ID and the company name. QuickBooks does not show the realm ID in the URL: read it read-only from the keyboard-shortcuts panel (Ctrl+Alt+? on the homepage shows "Company ID"), or by navigating the tab directly to https://qbo.intuit.com/app/billing (view only). If neither shows it after one retry each, identity is still confirmed when ALL of these hold: company name "My Business"; https://qbo.intuit.com/app/reconcile?accountId=123 shows the account "Harbour & pine operating bank"; and https://qbo.intuit.com/app/reconcile?accountId=1150040007 shows "Savings". A matching name alone is insufficient. If either cannot be verified, or differs, stop; do not switch companies or proceed.
@@ -206,7 +227,7 @@ LIMITS
   ;;
   chrome) cat <<LIMITS
 - Use the Codex Chrome plugin (the owner's real Chrome with their sign-ins; read the browser plugin docs it points to first). Do not use agent-browser.
-- For QuickBooks tasks: first list the open tabs and claim the owner's existing QuickBooks tab (URL starting https://qbo.intuit.com/app/) whose Company ID is 9130357222392856; never open a new tab for QuickBooks, because a new tab can load a different company or a sign-in screen. Leave that tab open at the end. If no open tab shows that Company ID, stop and report. For other sites: work only in a new tab you open; do not claim, read or change the owner's other tabs. Do not mark tabs as deliverable or handoff.
+- For QuickBooks tasks: first list the open tabs and claim the owner's existing QuickBooks tab (URL starting https://qbo.intuit.com/app/) whose Company ID is $qbo_realm; never open a new tab for QuickBooks, because a new tab can load a different company or a sign-in screen. Leave that tab open at the end. If no open tab shows that Company ID, stop and report. For other sites: work only in a new tab you open; do not claim, read or change the owner's other tabs. Do not mark tabs as deliverable or handoff.
 - When you do open a tab (non-QuickBooks sites), open one and reuse it with tab.goto(url) (opening a second tab timed out once, 2026-11-01). Close it with tab.close() when done. To save a screenshot, write the bytes from tab.screenshot() with node:fs to $out/ as .jpg; if writing is blocked, say so and describe what you saw.
 - Signed-in sites outside Test Data Lab and the scoped QuickBooks company: read only. QuickBooks actions require the exact scope and task limits below.
 - For Test Data Lab, open http://localhost:5173/ (backend http://localhost:4000; do not use backend API shortcuts).
@@ -248,7 +269,7 @@ cpid=$!
 ( while kill -0 "$cpid" 2>/dev/null; do pwsh_run "$tree_cmd" >> "$out/pids.txt"; sleep 5; done ) &
 sampler=$!
 wait "$cpid"; code=$?
-echo "mode $mode; codex exit $code after $(( $(date +%s) - start ))s; files in $out/"
+echo "mode $mode; company $company; codex exit $code after $(( $(date +%s) - start ))s; files in $out/"
 if [ $code -eq 124 ]; then
   echo "Codex timed out after 1200 s; stopping this run's process tree."
   pwsh_run "$tree_cmd" | while read -r pid name; do taskkill.exe //T //F //PID "$pid" >/dev/null 2>&1 && echo "stopped $pid $name"; done
