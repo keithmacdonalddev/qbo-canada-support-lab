@@ -123,24 +123,38 @@ function preToolUse(input, root = ROOT) {
   const command = args.command ?? args.cmd;
   if (typeof command !== 'string') return deny('Harness shell input has no command string; the action was not inspected.');
   const policyFile = path.join(root, 'scripts/agent-harness/project-policy.json');
-  const policy = fs.existsSync(policyFile) ? JSON.parse(fs.readFileSync(policyFile, 'utf8')) : {};
+  if (!fs.existsSync(policyFile)) return deny('Missing project policy. Inspect the local configuration before continuing.');
+  const policy = JSON.parse(fs.readFileSync(policyFile, 'utf8'));
+  if (!Array.isArray(policy.runtime_entrypoints) || !Array.isArray(policy.external_operation_routes)) return deny('Invalid project policy.');
   const decision = commandDecision(command, root, 0, policy);
   if (decision.block) return deny(decision.block);
   return decision.warning ? context('PreToolUse', decision.warning) : null;
 }
 
-function promptText(root = ROOT) {
-  const common = fs.readFileSync(path.join(root, 'docs/agent-harness/PROMPT_REMINDER.md'), 'utf8').trim();
-  const local = path.join(root, 'docs/agent-harness/PROMPT_ADDENDUM.md');
-  return common + (fs.existsSync(local) ? '\n\n' + fs.readFileSync(local, 'utf8').trim() : '');
+function orientation(root, file, optional = false) {
+  const full = path.join(root, 'docs/agent-harness', file);
+  try {
+    const stat = fs.lstatSync(full);
+    if (!stat.isFile() || stat.size > 8192 || fs.realpathSync(full) !== path.join(fs.realpathSync(root), 'docs/agent-harness', file)) throw Error();
+    const text = fs.readFileSync(full, 'utf8').trim();
+    if (text) return text;
+  } catch (error) {
+    if (optional && error.code === 'ENOENT') return '';
+  }
+  return 'Warning: ' + file + ' unavailable. Check the current project instructions manually.';
 }
+
+function promptText(root = ROOT) {
+  return [orientation(root, 'PROMPT_REMINDER.md'), orientation(root, 'PROMPT_ADDENDUM.md', true)].filter(Boolean).join('\n\n');
+}
+
 function sessionStart(root = ROOT) {
   const required = ['AGENTS.md', 'CLAUDE.md', 'AGENT_WORKFLOW.md', 'AGENT_HARNESS.md', 'docs/agent-harness/PROJECT_PROFILE.md', 'docs/agent-harness/PROMPT_REMINDER.md'];
   for (const role of CORE_ROLES) required.push(`.codex/agents/${role}.toml`, `.claude/agents/${role}.md`);
   const missing = required.filter(file => !fs.existsSync(path.join(root, file)));
-  return context('SessionStart', missing.length
+  return context('SessionStart', 'Local context 2026.12.12-1. Recheck against current instructions.\n' + orientation(root, 'CONTEXT.md') + '\n' + (missing.length
     ? 'Coding harness files missing: ' + missing.join(', ') + '. Report the missing capability; do not claim the full harness is available.'
-    : 'Shared coding harness files are present. Read AGENT_WORKFLOW.md and relevant project rules. Core roles: ' + CORE_ROLES.join(', ') + '. File presence is not role-discovery or permission proof. Main agents and implementation workers commit and push owned changes promptly by default; reviewers stay read-only.');
+    : 'Shared coding harness files are present. Read AGENT_WORKFLOW.md and relevant project rules. Core roles: ' + CORE_ROLES.join(', ') + '. File presence is not role-discovery or permission proof. Main agents and implementation workers commit and push owned changes promptly by default; reviewers stay read-only.'));
 }
 
 async function main(mode = process.argv[2], root = ROOT) {
@@ -155,11 +169,15 @@ async function main(mode = process.argv[2], root = ROOT) {
   let parsed;
   try { parsed = JSON.parse(raw); }
   catch { console.log(JSON.stringify(deny('Harness received malformed JSON. No command was inspected; use the normal client tool interface.'))); return; }
+  if (typeof parsed?.tool_name !== 'string' || !parsed.tool_name.trim() || !parsed.tool_input || typeof parsed.tool_input !== 'object' || Array.isArray(parsed.tool_input)) {
+    console.log(JSON.stringify(deny('Malformed inspection. Check the client input.'))); return;
+  }
   const result = preToolUse(parsed, root);
   if (result) console.log(JSON.stringify(result));
 }
 module.exports = { CORE_ROLES, sensitiveFile, shellSegments, commandDecision, preToolUse, promptText, sessionStart, main };
 if (require.main === module) main().catch(() => {
   if (process.argv[2] === 'pre-tool-use') console.log(JSON.stringify(deny('Coding harness inspection failed. Investigate the hook before retrying this action.')));
-  else { console.error('Coding harness configuration could not be read.'); process.exitCode = 1; }
+  else if (['session-start', 'prompt'].includes(process.argv[2])) console.log(JSON.stringify(context(process.argv[2] === 'prompt' ? 'UserPromptSubmit' : 'SessionStart', 'Warning: check local guidance manually.')));
+  else process.exitCode = 1;
 });

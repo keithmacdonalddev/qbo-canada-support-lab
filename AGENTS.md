@@ -6,7 +6,7 @@ Coding work is committed and pushed by default: commit coherent owned changes pr
 
 For code or Git work, explicitly read the applicable file under `.agents/rules/` before editing. These reference files are not automatically loaded as Codex instructions.
 
-Read [AGENT_WORKFLOW.md](AGENT_WORKFLOW.md) at task start. It defines the common Codex/Claude working contract. Use [the project profile](docs/agent-harness/PROJECT_PROFILE.md) for task-specific instructions, commands, safeguards, and actual harness availability. Detailed project safety and release rules below remain in force.
+At startup read [AGENT_WORKFLOW.md](AGENT_WORKFLOW.md), the [local development standard](docs/agent-harness/DEVELOPMENT_STANDARD.md) (2026.12.12-1) and [curated context](docs/agent-harness/CONTEXT.md). Use the [project profile](docs/agent-harness/PROJECT_PROFILE.md) for use cases, safeguards, specialists and commands. Project financial, browser, Git and release rules remain in force.
 
 ## Dedicated AI QuickBooks credentials — standing permission
 
@@ -35,10 +35,9 @@ A missing model blocks only its browser task; continue independent authorized wo
 
 ## Coding-agent models and deterministic checks
 
-Select the coding-agent model for the task under [MODEL_SELECTION.md](docs/agent-harness/MODEL_SELECTION.md). GPT-6 Sol is the starting choice for substantial routine coding, GPT-6 Astra for the hardest cross-cutting reasoning, and Claude Opus 5.5 for demanding Claude Code work when available. These are starting choices, not repository model pins; respect an explicit user choice and verify the effective model and effort. This policy does not change the application's AI provider settings.
+Follow [MODEL_SELECTION.md](docs/agent-harness/MODEL_SELECTION.md) in both clients. Astra 6.3 High or XHigh leads, plans and builds according to difficulty. Independent Opus 5.5 High or XHigh challenges the plan before material edits and reviews direct outcome evidence before closeout, with at most two rounds per piece. Preserve separate specialist reviews. Verify effective settings and leave saved assignments and application models alone.
 
-Existing deterministic test, build/compile, lint/type/syntax, formatting-check and validator commands, including reruns, run through the low-cost Claude `test-runner` subagent (`.claude/agents/test-runner.md`, Claude Haiku) in Claude Code, or directly in a Codex session. Owner direction 2026-10-29, replacing the earlier Luna-only rule: Luna cost more time and plan quota than it saved. The `luna-exec.mjs` bridge remains available but is optional. Builders design tests, inspect source, diagnose failures and make fixes; the runner only executes and reports. If the runner is unavailable, the main agent may run the checks directly and keep only failures in context. Follow [the execution contract](docs/agent-harness/DETERMINISTIC_TEST_EXECUTION.md); later explicit user restrictions and project safety boundaries still apply.
-
+Use [the execution contract](docs/agent-harness/DETERMINISTIC_TEST_EXECUTION.md) for checks and reruns. Sol 6.2 Low executes them. Medium is limited to selection or unclear output. The local 2026-12-12 policy supersedes global defaults and the 2026-10-29 `test-runner` and direct Codex routes. The lead may run authorized checks directly only on runner unavailability, never to bypass a refusal.
 
 For substantial rebuild outcomes and high-risk code changes, follow [the outcome and review gates](docs/agent-harness/ACCEPTANCE_AND_REVIEW.md). They require direct QBO/report evidence when that is part of the requested outcome, independent implementation and safety review for sensitive paths, and rendered inspection for material UI changes. They do not authorize live verification.
 
@@ -111,7 +110,7 @@ Owner direction, 2026-10-17: make explicit value decisions; do not spend disprop
 
 ## Current UI Target
 
-The owner uses this app on desktop. Prioritize desktop UI and rendered desktop verification. Do not spend time on mobile or 390px viewport checks unless the owner explicitly requests them. Responsive improvements may be made when useful, but they do not create a mobile testing requirement for current work. This project-specific direction overrides the generic responsive check in `AGENT_WORKFLOW.md`.
+The owner uses this app on desktop. Prioritize desktop UI and rendered desktop verification. Do not spend time on mobile or 390px viewport checks unless the owner explicitly requests them. Responsive improvements may be made when useful, but they do not create a mobile testing requirement for current work. This project-specific direction overrides generic responsive checks.
 
 ## Concurrent Sessions
 
@@ -223,7 +222,7 @@ Backend:
 - Backend reload (since 2026-11-07, so coding edits stop cutting off accountant reviews): nodemon restarts only when `backend/reload.trigger` changes, not on every save. After a coherent batch of `backend/src` edits, run `node scripts/agent-harness/reload-backend.mjs`; it waits (up to 15 minutes) for a running accountant review to finish, then reloads. Do not assume a saved change is live until you have run it.
 - `npm run start --workspace=backend` - starts server. Explicit request only.
 - `npm run test --workspace=backend` - safe non-live backend unit/contract tests.
-- Safe default syntax check: `node scripts/agent-harness/check-backend-syntax.mjs` (also run by the test-runner subagent).
+- Safe default syntax check: `node scripts/agent-harness/check-backend-syntax.mjs` (through the project check runner).
 
 Frontend:
 
@@ -291,9 +290,9 @@ These instructions apply to Codex in this project. More specific current project
 - A question does not authorize changes; carry clearly authorized work through without repeated permission requests. Keep implementation scoped to the requested outcome, and prefer current project instructions and explicit user directions over historical notes.
 - Distinguish configured behavior, observed results, and anything unverified when reporting rendered app behavior.
 
-### Deterministic checks — low-cost runner
+### Deterministic checks
 
-- Use the `test-runner` subagent (Claude Haiku). Supply exact commands, working directory, and boundaries; require exit codes, concise failures, and cleanup evidence. The runner does not make code fixes, weaken assertions, update snapshots, install dependencies, call live providers, or change persistent services without separate authority. Ordinary source/Git inspection, human testing, unattended CI, and specialist visual/security judgment remain with their usual owners.
+- Follow the [project check policy](docs/agent-harness/DETERMINISTIC_TEST_EXECUTION.md) above, including the limits on fallback. Ordinary source and Git inspection, human testing, unattended CI and specialist judgment remain with their usual owners.
 
 ### Selective memory and evidence
 

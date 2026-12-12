@@ -1,6 +1,6 @@
 # Shared coding-agent workflow
 
-Contract version: 2026-10-09. This file has the same contents in each participating project. It governs how Codex and Claude Code work; project instructions retain the app's product, data, security, branch, and release boundaries.
+Local standard 2026.12.12-1. At startup both clients read [DEVELOPMENT_STANDARD.md](docs/agent-harness/DEVELOPMENT_STANDARD.md) and [CONTEXT.md](docs/agent-harness/CONTEXT.md). The [project profile](docs/agent-harness/PROJECT_PROFILE.md) maps the work to local specialists, commands and safeguards. Follow the root financial, browser, branch and release rules throughout.
 
 ## Start with the user's outcome
 
@@ -33,10 +33,15 @@ Contract version: 2026-10-09. This file has the same contents in each participat
 
 - Finish necessary error handling, recovery, documentation, and focused verification. Do not absorb unrelated cleanup, speculative features, or broader refactors.
 - For a materially new visible direction, present the smallest coherent rendered or testable slice and obtain user acceptance before broad adoption. A narrow correction in an accepted direction does not reopen that checkpoint. Respect any stricter project plan or release gate.
-- For visible work, inspect the real affected workflow, including relevant loading, empty, success, error, recovery, focus, overflow, and motion states. Use desktop and exactly 390px for responsive web experiences where applicable; use the target native window/device for desktop or mobile apps. Follow the project's design authority and required independent review.
+- For visible work, inspect the real affected workflow, including relevant loading, empty, success, error, recovery, focus, overflow, and motion states. Use the actual desktop viewport. Only check mobile or 390px when explicitly requested. Follow the project's design authority and required independent review.
 - Choose checks from current manifests and test documentation. A build proves compilation, a fixture proves the fixture, and neither alone proves live integration or visual quality. Do not create tests that merely mirror harmless text edits.
 - Once sufficient focused checks pass, broaden or repeat them only for a new change, failure, shared-contract risk, or unresolved concern. Documentation-only work normally needs reference, command, consistency, and diff checks.
 - Re-ground when work materially expands or the same approach fails three times without new evidence. Preserve any project time checkpoint and user-granted task-specific extension. Do not treat retries, delegation, or compaction as a new task.
+
+## Local coordination and Windows commands
+
+- Use [model routing](docs/agent-harness/MODEL_SELECTION.md), [check execution](docs/agent-harness/DETERMINISTIC_TEST_EXECUTION.md) and [review gates](docs/agent-harness/ACCEPTANCE_AND_REVIEW.md). The lead records assigned paths, exclusions, evidence, review status and unresolved dependencies in the local task handoff. Workers own disjoint edits, return only their contribution and cannot delegate further unless assigned. Never approve your own release.
+- Owner direction 2026-09-29 for Windows Codex applies to every delegate before launch. Use the persistent general `mcp__node_repl__js` via `functions.exec` for filesystem work and `node:child_process` `execFile` or `spawn` with explicit executable and argument arrays, `windowsHide: true`, `shell: false`, project cwd, timeout, exit status, output and cleanup. If PowerShell is necessary add `-NoProfile -NonInteractive -WindowStyle Hidden`. No shell wrappers, `exec_command`, `write_stdin` or browser REPL for commands. If hidden launch is unavailable, stop launches and report it. Preserve hooks, trust, permissions and unrelated processes.
 
 ## Operational setup
 
@@ -48,4 +53,4 @@ Contract version: 2026-10-09. This file has the same contents in each participat
 - Separate files present, configuration declared, behavior observed, and behavior unverified. Markdown is guidance, not mechanical enforcement. A hook file on disk is not proof that a session loaded or executed it.
 - Keep durable rules in root instructions, detailed procedures in on-demand documents or skills, and current evidence in an appropriately dated record. Do not rewrite historical reports as current results.
 - Update the smallest authoritative document for a changed claim. Keep coding-agent notes separate from product memory and user data. Save only sanitized, verified facts under the applicable memory policy.
-- When changing this common contract, identify the other participating projects, review their exceptions, and synchronize only within the user's authorized scope. Each checkout keeps a local copy so it works independently of sibling folders.
+- Keep this checkout self-contained. Follow the local development standard for drift checks and handoffs. Do not synchronize other checkouts or copy private records.

@@ -1,21 +1,33 @@
 # Coding-agent model selection
 
-This policy covers Codex and Claude Code work on Test Data Lab. It does not select models for the application's AI features or alter saved user/provider settings. User model choices and actual tool availability take precedence over the starting points below.
+The owner’s [local standard](DEVELOPMENT_STANDARD.md) 2026.12.12-1 applies to development in both clients. It replaces earlier generic cost and model defaults. Preserve explicit owner choices, existing assignments, trust and application provider settings.
 
-## Starting choices
+| Work | Required route |
+| --- | --- |
+| Lead, planning and implementation | Astra 6.3 High for ordinary work, XHigh for difficult or cross-cutting decisions. Select an explicit Codex subagent or relay the bounded assignment from Claude Code through the local Codex CLI. |
+| Independent plan challenge and outcome review | A separate Opus 5.5 High or XHigh reviewer, matched to difficulty. Follow [review gates](ACCEPTANCE_AND_REVIEW.md) before material edits and before closing. |
+| Deterministic checks and reruns | Sol 6.2 Low via the [local runner](DETERMINISTIC_TEST_EXECUTION.md). Medium only for choosing checks or interpreting unclear output. |
+| Authorized non-browser live evidence | Astra 6.3 Low within the exact existing target, action, budget and evidence boundaries. Preserve stricter specialist or operator requirements. |
+| All browser work | Owner mandate 2026-11-04 overrides general evidence routing. Explicit `gpt-6.1-terra` subagent at `medium` for routine tasks or `high` for a specific difficult or previously failed task. |
 
-| Task | Starting choice | Reason |
-| --- | --- | --- |
-| Substantial routine coding and tool use in Codex | `gpt-6-sol`, medium | Strong coding and agentic workflow capability with a lower per-token cost than Astra. |
-| Difficult architecture, security boundaries, or unresolved cross-cutting diagnosis in Codex | `gpt-6-astra`, high when justified | More reasoning capacity for consequential, ambiguous work. |
-| Demanding Claude Code implementation or review | `claude-opus-5-5`, medium initially | Current Opus choice for long-running coding and knowledge work. |
-| Browser navigation, native QBO work, local-app flows and rendered inspection | `gpt-6.1-terra` subagent, `medium` or `high` | Owner-required browser delegation; one exact, bounded, verifiable task. `medium` for routine tasks, `high` for a concrete difficult case. Parent verifies effective settings and saved evidence. |
-| Existing deterministic tests, builds, lint/type/syntax/format checks and validators | Claude Haiku `test-runner` subagent (Codex: direct) | Per the [execution contract](DETERMINISTIC_TEST_EXECUTION.md), including reruns. Luna bridge optional. |
+Verify the effective model, effort, permissions and scope for each invocation. A saved role or requested flag alone proves none of these. If the required route is missing or unverified, identify the affected work, keep its gate open and continue independent authorized work. Never bypass refusals, silently substitute a model or change a saved assignment.
 
-Choose based on task difficulty, failure consequences, expected retries and available capabilities. Raise effort only for a concrete need; effort labels are not equivalent across providers. Preserve explicit user choices. Check the effective model and effort at invocation: an inherited role or model name in a file does not prove what ran. If a required model or independent role is unavailable, report that limit. Do not change personal account settings or pin the three core role files to a dated model.
+## Independent review from either client
 
-Claude Code roles declare `model: inherit`; a per-invocation override or client policy can change the effective model. Codex core roles also omit model pins. Use the active client's model controls and verify actual selection when it matters. Deterministic checks follow the execution contract: Claude Haiku test-runner, or direct execution in Codex; the Luna bridge is optional.
+Use `node scripts/agent-harness/opus-review.mjs high` or replace `high` with `xhigh`. Supply only redacted, task-specific evidence on private stdin (up to 120,000 bytes). No tools, repository discovery, credentials, raw company records or transcripts. Verify effective effort, `claude-opus-5-5` identity and zero tools before accepting a review. Keep `CHANGES` and `INSUFFICIENT` open. A `PASS` covers only the supplied evidence. Send the requested outcome, proposed scope and hazards for the plan, then the actual change, direct proof, tests and remaining uncertainty for the outcome. Limit review to two rounds per piece. Report unresolved issues. The lead owns acceptance and the distinct domain reviews.
 
-Official sources checked 2026-09-24: [OpenAI GPT-6 model guidance](https://developers.openai.com/api/docs/guides/latest-model), [GPT-6 models](https://developers.openai.com/api/docs/models), [Claude Opus 5.5](https://platform.claude.com/docs/en/models/opus-5-5/overview), and [Claude Code subagent model selection](https://code.claude.com/docs/en/sub-agents). Recheck these before relying on changing availability, effort support or model behavior.
+## Browser exception
 
-Owner browser rule checked2026-11-04: the [official GPT-6.1 Terra model documentation](https://developers.openai.com/api/docs/models/gpt-6.1-terra) identifies `gpt-6.1-terra` and supports `medium`/`high`. The owner requires those two efforts for browser subagents even though the model and legacy runner support other efforts. This rule does not change application AI settings. See the [required task contract](../../.claude/skills/qbo-team-delivery/references/terra.md#required-task-contract).
+Use the [Terra task contract](../../.claude/skills/qbo-team-delivery/references/terra.md#required-task-contract) for native QuickBooks, local app, rendered inspection and accountant-dispatched browser work. The parent controls sign-in, leases, exact scope and independent verification of saved results. Never give Terra credentials. A missing Terra route blocks only the affected browser task. See the [project profile](PROJECT_PROFILE.md) for company-specific limits.
+
+## Historical references
+
+The 2026-09-24 [OpenAI model guidance](https://developers.openai.com/api/docs/guides/latest-model), [model catalog](https://developers.openai.com/api/docs/models), [Opus documentation](https://platform.claude.com/docs/en/models/opus-5-5/overview) and [Claude subagent guidance](https://code.claude.com/docs/en/sub-agents), and the 2026-11-04 [Terra reference](https://developers.openai.com/api/docs/models/gpt-6.1-terra) were earlier checks. Verify current availability separately.
+
+## Claude delivery to Codex
+
+Use the installed native Codex CLI as the implementation relay. Supply these arguments separately from this project root and pass the bounded, sanitized assignment on stdin.
+
+`exec -m gpt-6.3-astra -s workspace-write -c model_reasoning_effort="high" -c features.memories=false -C <absolute-checkout> --json -`
+
+Choose effort for the task, use read-only for inspection and relay the Windows and project restrictions first. Require a fresh thread, verify its turn record for model, effort and checkout, and inspect the actual diff. Use a hidden argument-array launch. If that capability is unavailable the relay is unavailable. Do not substitute a shell or change client permissions. This route grants no authority beyond the assignment.

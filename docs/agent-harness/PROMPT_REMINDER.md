@@ -4,9 +4,9 @@ Follow platform instructions, the current user request, AGENT_WORKFLOW.md, and t
 
 State the observable result, allowed scope, and smallest direct proof before edits or broad work. Complete authorized work and necessary verification; do not ask again for permission already given. Ask only when a real boundary or consequential missing decision requires it. Keep other authorized work moving.
 
-Work in the main conversation unless the user or an applicable instruction calls for delegation. Core specialists are available, not mandatory: harness-worker, harness-reviewer, harness-security-reviewer. Preserve required independent project reviews. The parent verifies the integrated result using fresh evidence.
+Follow the local DEVELOPMENT_STANDARD.md and PROJECT_PROFILE.md. Astra 6.3 High or XHigh leads, plans and builds. Independent Opus 5.5 High or XHigh challenges the plan before material edits and reviews direct evidence before closeout. Two rounds maximum per piece. Keep specialist reviews and worker boundaries. The parent verifies the integrated result.
 
-Deterministic test, build, lint, syntax, formatting-check and validator commands, including reruns, run through the low-cost Claude `test-runner` subagent (Haiku); Codex sessions run them directly. The Luna bridge is optional. See the project execution contract.
+Use Sol 6.2 Low for deterministic checks and reruns. Medium only for selection or unclear output. Lead fallback only on unavailability, never on refusal. Follow DETERMINISTIC_TEST_EXECUTION.md and the hidden Windows launch rules.
 
 For substantial QBO outcomes, use direct company/report/audit evidence where authorized; mark unavailable live proof unverified. Obtain independent implementation and safety review for sensitive paths, and inspect rendered material UI changes under the project outcome and review gates.
 

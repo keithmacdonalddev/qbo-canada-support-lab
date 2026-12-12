@@ -2,14 +2,14 @@
 
 ## Operational baseline
 
-[MODEL_SELECTION.md](docs/agent-harness/MODEL_SELECTION.md) guides task-specific coding-agent model choice. The standing [Luna execution contract](docs/agent-harness/DETERMINISTIC_TEST_EXECUTION.md) is a specific exception for deterministic checks; it is an instruction, not hook enforcement or an application model setting.
+Both clients read the [local development standard](docs/agent-harness/DEVELOPMENT_STANDARD.md) 2026.12.12-1 and [curated context](docs/agent-harness/CONTEXT.md) at startup. The [project profile](docs/agent-harness/PROJECT_PROFILE.md) maps commands, specialists and safeguards. Follow [model selection](docs/agent-harness/MODEL_SELECTION.md) and [Sol check execution](docs/agent-harness/DETERMINISTIC_TEST_EXECUTION.md) without changing saved assignments or application settings.
 
 [OPERATIONAL_CONTRACT.md](docs/agent-harness/OPERATIONAL_CONTRACT.md) is the current authority for shared hook wiring, default commit-and-push closeout, core role definitions, and activation limits. The layer inventory below reflects this baseline.
 
 
 ## Shared experience and current inventory
 
-Core Codex roles are standalone TOML definitions in `.codex/agents/`; core Claude roles are in `.claude/agents/`. Both clients call `scripts/agent-harness/workflow.cjs` for SessionStart, UserPromptSubmit and PreToolUse. Codex wiring is in `.codex/hooks.json`; Claude wiring is in `.claude/settings.json`. Existing domain roles and project hooks remain separate. Verify host support, project trust and hook trust before calling a hook active.
+Core Codex roles are standalone TOML definitions in `.codex/agents/`; core Claude roles are in `.claude/agents/`. Both client configurations reference `scripts/agent-harness/workflow.cjs` for SessionStart, UserPromptSubmit and PreToolUse. Codex wiring is in `.codex/hooks.json`; Claude wiring is in `.claude/settings.json`. Existing domain roles and project hooks remain separate. Verify host support, project trust and hook trust before calling a hook active.
 
 - [Shared workflow](AGENT_WORKFLOW.md): common communication, outcome, scope, ownership, verification, and closeout behavior for Codex and Claude.
 - [Project profile](docs/agent-harness/PROJECT_PROFILE.md): current task routing, commands, project safeguards, declared hooks/roles, and remaining gaps.
@@ -27,9 +27,9 @@ This document explains where coding-agent guidance belongs and what each layer d
 | Root instructions | Durable project, branch, safety, and completion rules | `AGENTS.md`, `CLAUDE.md` |
 | Scoped rules | Backend, frontend, Git, and live-QBO instructions loaded for matching paths | `.agents/rules/`, `.claude/rules/` |
 | Skills | Project orientation, implementation planning, and QBO safety review | `.agents/skills/`, `.claude/skills/` |
-| Custom agents | Claude worker, implementation reviewer, and QBO safety reviewer | `.claude/agents/` |
-| Hooks | Prompt reinforcement, command blocking, and harness checks | `.claude/hooks/`, `.codex/hooks/` |
-| Curated memory | Reviewed project facts and current handoff | `.claude/memory/`, `.codex/memory/` |
+| Custom agents | Core roles and Claude domain specialists | `.codex/agents/`, `.claude/agents/` |
+| Hooks | Prompt reinforcement and bounded command inspection | `scripts/agent-harness/workflow.cjs`, `.claude/settings.json`, `.codex/hooks.json` |
+| Curated memory | Shared startup facts and client-specific notes | `docs/agent-harness/CONTEXT.md`, `.claude/memory/`, `.codex/memory/` |
 | Reviewer memory | Sanitized, evidence-backed reviewer lessons | `.claude/agent-memory/` |
 | Local operational records | Raw sessions, hook logs, worktrees, PID files, and temporary state | Gitignored under `.claude/` and `.codex/` |
 
@@ -49,7 +49,7 @@ This document explains where coding-agent guidance belongs and what each layer d
 - `workflow.cjs prompt` emits the shared reminder and the project-specific addendum, including default commit-and-push closeout for main and implementation workers.
 - `workflow.cjs pre-tool-use` blocks recognized secret dumps, destructive Git, broad staging, and root/ancestor deletion. It reminds coding agents to commit/push owned changes by default and emits authorization reminders for service and data operations; valid existing user authorization is reused.
 - Old PM/runtime/workspace hook paths are compatibility wrappers and are removed from active settings to avoid duplicate handlers.
-- The pre-tool helper returns a generic denial on malformed input or internal inspection errors. Startup and prompt failures report configuration problems. Existing freshness hooks keep their own failure behavior.
+- The pre-tool helper returns a generic denial on malformed input or internal inspection errors. Missing startup or reminder data should warn and continue. Verify this separately from denial on safety inspection failures. Existing freshness hooks keep their own failure behavior.
 - Hook checks are bounded command-pattern checks, not a complete shell sandbox or application authorization system. See the operational contract for activation and coverage limits.
 
 ## Skill And Agent Rules
@@ -76,4 +76,4 @@ Both clients define the same optional roles; existing domain specialists remain 
 | `harness-reviewer` | Independent correctness and regression review | Codex read-only default; Claude Read/Glob/Grep only |
 | `harness-security-reviewer` | Independent security, privacy and integrity review | Codex read-only default; Claude Read/Glob/Grep only |
 
-Definitions are in `.codex/agents/` and `.claude/agents/`. The new files pin no model or reasoning effort. Verify effective permissions and model in the loaded client; parent runtime settings can override Codex sandbox defaults. Availability does not require delegation.
+Definitions are in `.codex/agents/` and `.claude/agents/`. Route work under the local model policy. Verify effective permissions and model in the loaded client; parent runtime settings can override Codex sandbox defaults. These optional roles do not replace required independent reviews or the Terra browser mandate.

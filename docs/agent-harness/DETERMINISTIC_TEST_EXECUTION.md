@@ -1,37 +1,18 @@
-# Deterministic checks: low-cost runner
+# Deterministic check execution
 
-Owner direction, 2026-10-29, replacing the Luna-only rule recorded on 2026-09-24. Luna used tens of millions of tokens a day, often failed to run requested commands, and was killed at about two minutes per command, while saving little Claude context.
+The [local standard](DEVELOPMENT_STANDARD.md) 2026.12.12-1 governs both Codex and Claude Code, including reruns. Use Sol 6.2 Low for tests, builds, compilation, lint, type and syntax checks, formatting checks and validators. Reserve Sol 6.2 Medium for command selection or unclear output. Execute at Low.
 
-Existing deterministic tests, build/compile, lint/type/syntax, formatting-check and validator commands, including reruns, run through the low-cost Claude `test-runner` subagent (`.claude/agents/test-runner.md`, Claude Haiku). Codex sessions run them directly. If the runner is unavailable, the main agent may run the checks itself and keep only failures in context.
+## Local runner
 
-The builder or parent selects the smallest relevant commands, designs tests, inspects source, diagnoses failures and makes fixes. The rule does not authorize live QBO calls, MongoDB mutation, OAuth, service control or broader delegation.
+1. The lead or builder selects the smallest relevant checks from [PROJECT_PROFILE.md](PROJECT_PROFILE.md) and current source. Inspect what the commands actually do. Supply the project cwd, exact commands, affected paths, exclusions, timeouts, expected artifacts and cleanup requirements. Use a version 1 JSON request with `cwd` set to `.` for the project root, arrays of 1–20 single-line `commands` and `boundaries`, and optional `affectedPaths`, `expectedArtifacts` and `timeoutMs` (10,000–1,800,000). Keep the request within 64 KiB.
+2. From this checkout use `node scripts/agent-harness/sol-check.mjs --request <request.json> --receipt <receipt.json>` with the actual paths as separate arguments. Apply the [Windows launch rule](../../AGENT_WORKFLOW.md#local-coordination-and-windows-commands) to Codex and delegates. Use fresh in-project paths under an existing ignored `artifacts/` directory for the request and receipt. Ordinary CLI records may also remain in the user profile. Never commit or forward private records.
+3. Verify effective `gpt-6.2-sol` identity and `low` effort, cwd, commands, exit codes, concise failures and cleanup against the request. Missing or inconsistent proof leaves the check unverified. Exit codes 0, 1 and 2 indicate passed, failed and blocked respectively. Require a saved receipt and check its contents. A blocked result alone does not establish unavailability. Return only the needed result and sanitized diagnostics to the builder.
+4. Only if the runner is unavailable may the lead run the same independently authorized checks directly. Record why and retain equivalent evidence. Never bypass a refusal, denied command, failed safety inspection or permission boundary. Diagnose a failing check through the builder. Keep execution with the designated parent when assigned.
 
-The runner returns each command, exit code and concise failures. It must not fix code, weaken assertions, update snapshots, install dependencies, call live providers or change persistent services. A passing check proves only its own layer.
+A hidden parent process does not override a Windows tool restriction for its child. If the runner requires a prohibited tool, report the conflict to the lead before launching it.
 
-## Provider-neutral execution bridge (optional)
+The runner executes and reports. It cannot edit source, design fixes, weaken assertions, update snapshots, install dependencies, use live providers, control services, invoke OAuth, mutate MongoDB or perform company operations. A command name alone cannot guarantee isolation. Source and Git inspection, human testing, unattended CI, approved live evidence and specialist judgment retain their own routes. Apply [acceptance gates](ACCEPTANCE_AND_REVIEW.md) separately.
 
-When a Claude Code or other coding session cannot select Luna directly, use the checked-in script at scripts/agent-harness/luna-exec.mjs. It starts one short-lived Codex CLI session with fixed gpt-6-luna and low-effort settings, then checks the new session transcript for the effective model, exact commands, working directory, exit codes, unrequested actions, and process cleanup. It does not change the current chat's provider or start an app service. Prefer a direct verified Luna subagent when one is available.
+## Provider-neutral execution bridge
 
-Create a request JSON file directly under the ignored `artifacts/luna` directory:
-
-~~~json
-{
-  "version": 1,
-  "cwd": "C:/Projects/qbo",
-  "commands": ["node --test scripts/agent-harness/luna-exec.test.mjs"],
-  "boundaries": ["Do not edit files, install dependencies, call QBO, or control persistent services."],
-  "affectedPaths": ["scripts/agent-harness/luna-exec.mjs"],
-  "expectedArtifacts": [],
-  "timeoutMs": 600000
-}
-~~~
-
-After creating the directory and request file, run:
-
-~~~powershell
-node scripts/agent-harness/luna-exec.mjs --request artifacts/luna/request.json --receipt artifacts/luna/receipt.json
-~~~
-
-The bridge accepts only named non-live check commands and test files in known test directories. Use `node scripts/agent-harness/check-backend-syntax.mjs` for the documented backend-wide syntax check. This command filter is an accident guard; inspect the contents of tests before running them. Requests and new receipts must be JSON files directly under `artifacts/luna`. Existing receipts cannot be overwritten. The receipt and console summary omit command output and runner prose; the underlying Codex transcript may still contain them, so keep that local and do not paste it into chat or tracked files. `artifacts/` is Git-ignored.
-
-A receipt marked passed requires verified Luna/low identity, each exact requested command completed with exit code zero in sequence, and no surviving descendants observed by process-ancestry scans. The runner may first read only the named harness guidance files in at most three `Get-Content` invocations; those reads appear separately in `guidanceReads` and must also succeed in the exact project cwd. For multiple commands, missing launch timing blocks sequence proof. All other extra commands still fail the receipt. Process polling cannot prove that a rapidly detached process did not escape; cleanup evidence has that limit. A failed receipt means the runner or a command failed; blocked means model identity, transcript evidence, permissions or another necessary condition could not be established. Do not infer success from the CLI exit status or the runner's prose alone. The bridge never substitutes a different model and does not grant live-company permission.
+Historical migration only. The 2026-09-24 Luna-only policy used `scripts/agent-harness/luna-exec.mjs`. On 2026-10-29 the owner replaced it with Claude Haiku `test-runner` and direct Codex execution due to time and quota costs. The 2026-12-12 local policy supersedes both defaults. Retain the legacy references for compatibility and historical receipts. Neither route is a fallback for a refusal.

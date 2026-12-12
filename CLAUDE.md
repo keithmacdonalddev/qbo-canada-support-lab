@@ -1,5 +1,9 @@
 @AGENT_WORKFLOW.md
 
+@docs/agent-harness/DEVELOPMENT_STANDARD.md
+
+@docs/agent-harness/CONTEXT.md
+
 @AGENTS.md
 
 # Claude Code - Test Data Lab
@@ -21,7 +25,7 @@ OpenAI Codex sessions use `AGENTS.md` as the primary project guidance. Claude Co
 
 ## Claude Working Notes
 
-- Treat `AGENTS.md` as the shared project contract.
+- Treat `AGENTS.md` as the shared project contract. Read [curated context](docs/agent-harness/CONTEXT.md) at startup and follow the [local development standard](docs/agent-harness/DEVELOPMENT_STANDARD.md) and [project routing](docs/agent-harness/MODEL_SELECTION.md). Verify the Astra relay for lead and builder work. Use independent Opus for plan and outcome review and Sol for checks. Retain the required domain reviewers and Terra browser delegation.
 - Use `.claude/memory/project-overview.md` for stable project facts.
 - Use `.claude/memory/MEMORY.md` for durable decisions that should carry into later Claude sessions.
 - Use the safety reviewer subagent for work that touches QBO writes, OAuth tokens, user API keys, AI plan execution, or MongoDB state.
