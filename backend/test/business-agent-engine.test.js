@@ -38,7 +38,7 @@ test('legal full decision history is summarized without stopping future reviews'
 
 test('records every API round and final outcome without response content or keys',async()=>{
  const saves=[],starts=[];let chats=0;
- const provider={resolveProvider:async()=> 'anthropic',chat:async()=>({model:'claude-sonnet-5-5',usage:{input_tokens:10,output_tokens:3,cache_read_input_tokens:4},stop_reason:++chats===1?'tool_use':'end_turn',content:chats===1?[{type:'tool_use',id:'one',name:'getBusinessState',input:{}}]:[{type:'text',text:'private summary'}]})};
+ const provider={resolveProvider:async()=> 'anthropic',chat:async()=>({model:'claude-sonnet-5-6',usage:{input_tokens:10,output_tokens:3,cache_read_input_tokens:4},stop_reason:++chats===1?'tool_use':'end_turn',content:chats===1?[{type:'tool_use',id:'one',name:'getBusinessState',input:{}}]:[{type:'text',text:'private summary'}]})};
  const result=await createBusinessAgentEngine({provider}).run({role:'inventory',context:{ownerInstructions:'private prompt'},userApiKey:'private-key',tools:[],execute:async()=>({}),usage:{begin:async value=>{starts.push(value);return {_id:'fixture'};},save:async(row,value)=>saves.push(value)}});
  assert.equal(result.complete,true);assert.equal(starts[0].role,'inventory');assert.equal(saves.at(-1).inputTokens,20);assert.equal(saves.at(-1).cacheReadTokens,8);assert.equal(saves.at(-1).outcome,'completed');assert.equal(saves.at(-1).totalTokens,34);assert.ok(!JSON.stringify({starts,saves}).includes('private'));
 });
@@ -60,7 +60,7 @@ test('usage write failure stops before model tools can execute',async()=>{
 
 test('a real capped tool loop starts and pauses only the next model call after spend reaches its limit',async()=>{
  const {reviewPause}=require('../src/modules/business-agent-usage');let chats=0,record;const cap={monthlyCaps:{apiUsd:0.01}};
- const provider={resolveProvider:async()=> 'anthropic',chat:async()=>{chats++;return {model:'claude-sonnet-5-5',usage:{input_tokens:10000,output_tokens:10},stop_reason:'tool_use',content:[{type:'tool_use',id:'one',name:'read',input:{}}]};}};
+ const provider={resolveProvider:async()=> 'anthropic',chat:async()=>{chats++;return {model:'claude-sonnet-5-6',usage:{input_tokens:10000,output_tokens:10},stop_reason:'tool_use',content:[{type:'tool_use',id:'one',name:'read',input:{}}]};}};
  const usage={begin:async value=>(record={...value,outcome:'running',estimatedCostUsd:null}),save:async(row,value)=>Object.assign(record,value)};
  const beforeModel=async()=>{const state={month:{estimatedCostUsd:record?.estimatedCostUsd||0,unpricedReviews:record?.outcome!=='running'&&record?.estimatedCostUsd===null?1:0}};if(reviewPause(state,cap))throw Object.assign(new Error('cap reached'),{code:'BUSINESS_REVIEW_PAUSED'});};
  await assert.rejects(createBusinessAgentEngine({provider}).run({context:{},tools:[],execute:async()=>({}),usage,beforeModel}),/cap reached/);assert.equal(chats,1);assert.equal(record.outcome,'cap-reached');assert.ok(record.estimatedCostUsd>=0.01);
@@ -77,7 +77,7 @@ test('a review stopped before dispatch retains known zero usage instead of block
  assert.equal(chats,0);assert.equal(record.usageMissing,false);assert.equal(record.totalTokens,0);assert.equal(record.estimatedCostUsd,0);
 });
 test('one terminal outcome per attempt: finalization failure, freshness yield and completion agree with the usage row',async()=>{
- const provider={resolveProvider:async()=> 'anthropic',chat:async()=>({model:'claude-sonnet-5-5',usage:{input_tokens:1,output_tokens:1},stop_reason:'end_turn',content:[{type:'text',text:'done'}]})};
+ const provider={resolveProvider:async()=> 'anthropic',chat:async()=>({model:'claude-sonnet-5-6',usage:{input_tokens:1,output_tokens:1},stop_reason:'end_turn',content:[{type:'text',text:'done'}]})};
  const usageFor=saves=>({begin:async()=>({_id:'fixture'}),save:async(row,value)=>saves.push(value)});
  let saves=[];const result=await createBusinessAgentEngine({provider}).run({context:{},tools:[],execute:async()=>({}),usage:usageFor(saves),beforeFinish:async()=>{}});
  assert.equal(result.outcome,'completed');assert.equal(saves.at(-1).outcome,'completed');
@@ -97,25 +97,25 @@ test('Codex: a fatal tool error through the real MCP bridge is retained, refuses
  assert.equal(executed,1,'the second call is refused without running');assert.equal(replies[0].result.isError,true);assert.match(replies[1].result.content[0].text,/stopped/);
 });
 test('deferOutcome leaves the terminal outcome to the caller’s attempt finalizer',async()=>{
- const saves=[];const provider={resolveProvider:async()=> 'anthropic',chat:async()=>({model:'claude-sonnet-5-5',usage:{input_tokens:1,output_tokens:1},stop_reason:'end_turn',content:[{type:'text',text:'done'}]})};
+ const saves=[];const provider={resolveProvider:async()=> 'anthropic',chat:async()=>({model:'claude-sonnet-5-6',usage:{input_tokens:1,output_tokens:1},stop_reason:'end_turn',content:[{type:'text',text:'done'}]})};
  const result=await createBusinessAgentEngine({provider}).run({context:{},tools:[],execute:async()=>({}),deferOutcome:true,usage:{begin:async()=>({_id:'fixture'}),save:async(row,value)=>saves.push(value)}});
  assert.equal(result.outcome,'completed');assert.equal(Object.hasOwn(saves.at(-1),'outcome'),false);assert.ok(saves.at(-1).finishedAt);
 });
-test('progressive disclosure: core schemas only, skills index in the instructions, search loads a deferred tool natively and useTool dispatches',async()=>{
+test('progressive disclosure: core schemas only, skills index in the instructions, the tool list stays fixed and useTool dispatches',async()=>{
  const schema={type:'object',properties:{reportName:{type:'string'}},required:['reportName'],additionalProperties:false};
  const tools=[{name:'getBusinessState',description:'state',input_schema:{type:'object',properties:{},required:[],additionalProperties:false}},{name:'runReport',description:'Runs a QuickBooks report such as aged receivables.',input_schema:schema}];
  const sent=[],calls=[];let system='';
  const replies=[
   {stop_reason:'tool_use',content:[{type:'tool_use',id:'a',name:'searchTools',input:{query:'aged receivables report'}},{type:'tool_use',id:'b',name:'loadSkill',input:{name:'receivables-and-collections'}}]},
   {stop_reason:'tool_use',content:[{type:'tool_use',id:'c',name:'useTool',input:{name:'runReport',input:{reportName:'AgedReceivables'}}},{type:'tool_use',id:'d',name:'useTool',input:{name:'runReport',input:{wrong:true}}}]},
-  {stop_reason:'tool_use',content:[{type:'tool_use',id:'e',name:'runReport',input:{reportName:'ProfitAndLoss'}}]},
+  {stop_reason:'tool_use',content:[{type:'tool_use',id:'e',name:'useTool',input:{name:'runReport',input:{reportName:'ProfitAndLoss'}}}]},
   {stop_reason:'end_turn',content:[{type:'text',text:'done'}]}];
  const results=[];
  const provider={resolveProvider:async()=> 'anthropic',chat:async(messages,list,options)=>{sent.push(list.map(tool=>tool.name));system=options.system;const last=messages.at(-1);if(Array.isArray(last.content))results.push(...last.content.map(item=>JSON.parse(item.content)));return replies[sent.length-1];}};
  const result=await createBusinessAgentEngine({provider}).run({context:{},tools,maxCalls:3,execute:async(name,input)=>{calls.push({name,input});return {success:true};}});
  assert.equal(result.complete,true);
  assert.ok(!sent[0].includes('runReport'),'deferred tools are not sent first');assert.ok(sent[0].includes('searchTools')&&sent[0].includes('getBusinessState'));
- assert.ok(sent[1].includes('runReport'),'a searched tool is offered natively from the next round');
+ assert.ok(sent.every(list=>JSON.stringify(list)===JSON.stringify(sent[0])),'the tool list never changes during a review');
  assert.match(system,/receivables-and-collections: /);assert.match(system,/Deferred tools: quickbooks-read: runReport/);
  assert.equal(results[0].data.tools[0].name,'runReport');
  const skillSource=require('node:fs').readFileSync(require('node:path').join(__dirname,'../src/accountant-skills/receivables-and-collections/SKILL.md'),'utf8').replace(/\r\n/g,'\n');

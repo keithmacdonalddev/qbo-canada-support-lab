@@ -127,8 +127,8 @@ test('auto mode re-checks a failed Codex sign-in and keeps a recent good one', a
 });
 
 test('Claude defaults are current models with room for tool turns', () => {
-  if (!process.env.AI_MODEL_FAST) assert.equal(config.ai.modelFast, 'claude-sonnet-5-5');
-  if (!process.env.AI_MODEL_DEEP) assert.equal(config.ai.modelDeep, 'claude-opus-5-5');
+  if (!process.env.AI_MODEL_FAST) assert.equal(config.ai.modelFast, 'claude-sonnet-5-6');
+  if (!process.env.AI_MODEL_DEEP) assert.equal(config.ai.modelDeep, 'claude-opus-5-6');
   if (!process.env.AI_MAX_TOKENS) assert.ok(config.ai.maxTokens >= 16000);
 });
 

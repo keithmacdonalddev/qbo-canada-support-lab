@@ -27,7 +27,7 @@ test('review details use measured duration and charge cached input once', () => 
 });
 test('Anthropic costs include both cache-write durations and cache reads', () => {
   const usage = normalizeUsage('anthropic', { input_tokens: 1000000, output_tokens: 100000, cache_read_input_tokens: 2000000, cache_creation_input_tokens: 1000000, cache_creation: { ephemeral_1h_input_tokens: 400000 } });
-  const view = reviewMetadata(row({ ...usage, provider: 'anthropic', model: 'claude-sonnet-5-5' }), NOW);
+  const view = reviewMetadata(row({ ...usage, provider: 'anthropic', model: 'claude-sonnet-5-6' }), NOW);
   assert.equal(view.tokens.totalTokens, 4100000);
   near(view.cost.lowUsd, 6.3); near(view.cost.components.cacheWrite5mUsd, 1.5); near(view.cost.components.cacheWrite1hUsd, 1.6);
   assert.equal(view.cost.basis, 'api-estimate');

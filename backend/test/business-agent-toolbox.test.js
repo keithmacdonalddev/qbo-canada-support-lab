@@ -81,13 +81,6 @@ test('a role only reaches its own tools, unknown tools register as deferred, and
   assert.ok(CORE.includes('queryCompanyData'));
 });
 
-test('loadedDefinitions returns only deferred tools a search loaded', async () => {
-  const { box } = fixture();
-  const result = await box.execute('searchTools', { query: 'select:runReport,getBusinessState' });
-  assert.deepEqual(box.loadedDefinitions(result).map(tool => tool.name), ['runReport']);
-  assert.deepEqual(box.loadedDefinitions({ success: false }), []);
-});
-
 test('skill tools return the index, a body and one reference', async () => {
   const { box } = fixture();
   const list = await box.execute('listSkills', {});

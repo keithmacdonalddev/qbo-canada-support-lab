@@ -39,7 +39,7 @@ test('workspace reports stale observations honestly and honors slower source-spe
 });
 
 test('owner API payload includes usage, cap pause and work item; monitoring continues without reviews',async()=>{
- const h=fixture();h.usage={today:{reviews:2,totalTokens:100},week:{reviews:5,totalTokens:500},month:{reviews:10,totalTokens:1000,estimatedCostUsd:2},models:[{provider:'anthropic',model:'claude-sonnet-5-5'}]};h.row.settings.monthlyCaps={tokens:1000,apiUsd:null};
+ const h=fixture();h.usage={today:{reviews:2,totalTokens:100},week:{reviews:5,totalTokens:500},month:{reviews:10,totalTokens:1000,estimatedCostUsd:2},models:[{provider:'anthropic',model:'claude-sonnet-5-6'}]};h.row.settings.monthlyCaps={tokens:1000,apiUsd:null};
  const view=await h.service.status({id:ownerId});assert.equal(view.usage.month.totalTokens,1000);assert.equal(view.usage.pause.code,'monthly-cap');assert.equal(view.agent.status,'usage-paused');assert.equal(view.work.items.find(item=>item.key==='ai-usage-limit').owner,'owner');
  h.row.nextSyncAt=new Date(h.clock);await h.service._worker(agentId,new AbortController());assert.equal(h.syncCalls,1);assert.equal(h.engineCalls,0);assert.equal(h.row.leaseToken,null);
  const control=await h.service.control({id:ownerId},{command:'configure-usage',settings:{tokens:2000,apiUsd:null},expectedRevision:1,requestKey:'fixture_usage_caps_0001'});assert.equal(control.usage.pause,null);await h.service.drain();assert.equal(h.engineCalls,1);h.service.close();

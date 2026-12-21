@@ -5,7 +5,7 @@ const {codexSubscriptionQuota,normalizeQuotaReset}=require('../src/modules/codex
 const scope={environment:'production',realmId:'123',connectionId:'a'.repeat(24)},clock=Date.parse('2026-10-29T12:00:00Z');
 test('API estimate charges uncached input, output, cache writes by duration and reads once',()=>{
  const usage=normalizeUsage('anthropic',{input_tokens:1000000,output_tokens:100000,cache_read_input_tokens:2000000,cache_creation_input_tokens:1000000,cache_creation:{ephemeral_1h_input_tokens:400000}});
- assert.equal(usage.totalTokens,4100000);assert.equal(estimateCost('anthropic','claude-sonnet-5-5',usage),6.3);
+ assert.equal(usage.totalTokens,4100000);assert.equal(estimateCost('anthropic','claude-sonnet-5-5',usage),6.3);assert.equal(estimateCost('anthropic','claude-sonnet-5-6',usage),6.3);
  assert.equal(estimateCost('codex','gpt-6.1-sol',usage),null);assert.equal(estimateCost('anthropic','unknown',usage),null);
  assert.equal(estimateCost('anthropic','claude-opus-5-5',normalizeUsage('anthropic',null)),null);
  assert.equal(normalizeUsage('codex',{inputTokens:10,outputTokens:5}).totalTokens,15);

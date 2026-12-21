@@ -81,17 +81,18 @@ function createBusinessAgentEngine({provider=require('./ai-provider'),codex=requ
       if(fatal)throw fatal;
       guard();return {summary:String(response.text||'Business review completed.').slice(0,3000),provider:selected,calls,complete:true};
     }
-    // A deferred tool loaded by searchTools is also offered natively from the next round.
-    const messages=[{role:'user',content:prompt}],active=[...box.coreDefinitions];
+    // The tool list stays fixed for the whole review: Claude 5.6 refuses a changed list while earlier thinking
+    // is replayed. Deferred tools found with searchTools are called through useTool, as on the Codex route.
+    const messages=[{role:'user',content:prompt}];
     for(let round=0;round<maxRounds;round++){
-      await before();await onDispatch();const response=await provider.chat(messages,active,{system,userApiKey,signal,timeoutMs:Math.max(1,deadline-now()),maxTokens:5000,maxAttempts:1});
+      await before();await onDispatch();const response=await provider.chat(messages,box.coreDefinitions,{system,userApiKey,signal,timeoutMs:Math.max(1,deadline-now()),maxTokens:5000,maxAttempts:1});
       for(const [kind,fields] of require('./business-agent-transcript').anthropicEntries(response))note(kind,{provider:'anthropic',...fields});
       await onResponse(response);guard();
       const blocks=Array.isArray(response.content)?response.content:[],uses=blocks.filter(block=>block.type==='tool_use');
       if(response.stop_reason==='max_tokens')return {summary:'The model response was cut short. No partial tool call was executed; retained work will be reviewed again.',provider:selected,calls,complete:false};
       if(!uses.length)return {summary:blocks.filter(block=>block.type==='text').map(block=>block.text).join('\n').slice(0,3000)||'Business review completed.',provider:selected,calls,complete:true};
       const results=[];
-      for(const call of uses){const value=await invoke(call.name,call.input);if(call.name==='searchTools')for(const tool of box.loadedDefinitions(value))if(!active.some(item=>item.name===tool.name))active.push(tool);results.push({type:'tool_result',tool_use_id:call.id,content:JSON.stringify(value)});}
+      for(const call of uses){const value=await invoke(call.name,call.input);results.push({type:'tool_result',tool_use_id:call.id,content:JSON.stringify(value)});}
       messages.push({role:'assistant',content:blocks},{role:'user',content:results});
     }
     return {summary:'This work pass reached its tool-round allowance. Saved work will continue in the next review.',provider:selected,calls,complete:false};

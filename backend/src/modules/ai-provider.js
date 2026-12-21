@@ -259,7 +259,7 @@ async function complete({ system, prompt, maxTokens, userApiKey, provider, timeo
     result = await codexCli.run({ system, prompt, ...(timeoutMs === undefined ? {} : { timeoutMs }), signal, maxOutputBytes, inferenceOnly });
   } else {
     const response = await chat([{ role: 'user', content: prompt }], [], { system, maxTokens, userApiKey, timeoutMs, signal, ...(inferenceOnly ? { maxAttempts: 1 } : {}) });
-    if (inferenceOnly && (response.stop_reason === 'max_tokens' || (response.content || []).some(block => block.type !== 'text'))) throw Object.assign(new Error('The independent assessment did not return a complete text response.'), { code: 'AI_ASSESSMENT_INCOMPLETE' });
+    if (inferenceOnly && (response.stop_reason === 'max_tokens' || (response.content || []).some(block => !['text', 'thinking', 'redacted_thinking'].includes(block.type)))) throw Object.assign(new Error('The independent assessment did not return a complete text response.'), { code: 'AI_ASSESSMENT_INCOMPLETE' });
     result = { text: (response.content || []).filter(block => block.type === 'text').map(block => block.text).join('\n'),
       usage: { inputTokens: response.usage?.input_tokens || 0, outputTokens: response.usage?.output_tokens || 0 } };
   }

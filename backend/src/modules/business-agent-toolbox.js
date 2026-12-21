@@ -185,11 +185,6 @@ function createToolbox({ definitions = [], execute, skills = null, core = CORE, 
     }
     return execute(name, input);
   }
-  // Tool definitions a searchTools result loaded, for providers that can add tools natively.
-  function loadedDefinitions(result) {
-    const names = Array.isArray(result?.data?.tools) ? result.data.tools.map(tool => tool?.name) : [];
-    return names.map(name => entries.get(name)).filter(entry => entry && !entry.core).map(entry => entry.tool);
-  }
   function describe() {
     return { core: coreDefinitions.map(tool => tool.name), deferred: deferred().map(entry => ({ name: entry.name, category: entry.category })), categories: CATEGORIES };
   }
@@ -198,7 +193,7 @@ function createToolbox({ definitions = [], execute, skills = null, core = CORE, 
     if (!groups.length) return '';
     return 'Tools: your tool list holds the core tools. Further tools are deferred: find one with searchTools (keywords, or "select:Name" for an exact tool, which also returns its schema), then call it with useTool({ name, input }). Never guess a deferred tool’s input; load its schema first. Deferred tools: ' + groups.map(([key, names]) => key + ': ' + names.join(', ')).join('; ') + '.';
   }
-  return { coreDefinitions, limits: { discovery: maxDiscovery }, execute: run, searchTools, useTool, loadedDefinitions, describe, promptBlock, stats: () => ({ discovery }), has: name => entries.has(name) || meta.some(tool => tool.name === name) };
+  return { coreDefinitions, limits: { discovery: maxDiscovery }, execute: run, searchTools, useTool, describe, promptBlock, stats: () => ({ discovery }), has: name => entries.has(name) || meta.some(tool => tool.name === name) };
 }
 
 // Owner-facing split for the in-app tool list (business-agent-catalog.js).

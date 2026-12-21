@@ -14,6 +14,8 @@ test('Anthropic assessment has no tools or retry and rejects partial/oversized r
   const invoke = () => provider.complete({ system: 'bounded test', prompt: 'synthetic', provider: 'anthropic', userApiKey: key, timeoutMs: 1000, signal: controller.signal, maxOutputBytes: 256, inferenceOnly: true });
   try {
     await invoke(); assert.equal(calls[0].params.tools, undefined); assert.equal(calls[0].options.signal, controller.signal); assert.equal(calls[0].options.maxRetries, 0); assert.ok(calls[0].options.timeout > 0);
+    reply = { stop_reason: 'end_turn', content: [{ type: 'thinking', thinking: '', signature: 'fixture' }, { type: 'text', text: '{"ok":true}' }] };
+    assert.equal((await invoke()).text, '{"ok":true}', 'always-on thinking does not fail the assessment');
     reply = { stop_reason: 'max_tokens', content: [{ type: 'text', text: '{}' }] }; await assert.rejects(invoke(), error => error.code === 'AI_ASSESSMENT_INCOMPLETE');
     reply = { content: [{ type: 'tool_use', id: 'bad', name: 'createRecord', input: {} }] }; await assert.rejects(invoke(), error => error.code === 'AI_ASSESSMENT_INCOMPLETE');
     reply = { content: [{ type: 'text', text: 'é'.repeat(129) }] }; await assert.rejects(invoke(), error => error.code === 'AI_ASSESSMENT_TOO_LARGE');
