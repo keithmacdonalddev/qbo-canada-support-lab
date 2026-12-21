@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { prepare, verify } from './opus-review.mjs';
 
-const model = 'claude-opus-5-5';
+const model = 'claude-opus-5-6';
 const fixture = (effort = 'high') => [
   { type: 'system', subtype: 'init', model, tools: [], mcp_servers: [], permissionMode: 'dontAsk' },
   { type: 'rate_limit_event' },

@@ -29,7 +29,7 @@ Copy this checklist into the task and tick items as they finish:
 
 0. **Preflight.** Apply AGENT_WORKFLOW.md and docs/agent-harness/DEVELOPMENT_STANDARD.md. Confirm local tools, ownership and permissions. Follow the Windows hidden command rules. Use native equivalents for shell-only scripts.
 1. **Plan.** Write goal, files, invariants and tests to `artifacts/luna/tmp/<topic>-plan.txt` (gitignored). Update the matching `docs/plans/*.md`.
-2. **Independent plan review.** Supply a sanitized plan and owner criteria to the Opus 5.5 High or XHigh review route in docs/agent-harness/MODEL_SELECTION.md. Verify the actual model, effort and result.
+2. **Independent plan review.** Supply a sanitized plan and owner criteria to the Opus 5.6 High or XHigh review route in docs/agent-harness/MODEL_SELECTION.md. Verify the actual model, effort and result.
 3. **Verify, then brief.** Open the cited file:line for each top finding before accepting it. Brief the owner: findings, accepted or rejected with reason, what changes. A review is never passed on as a spec unverified.
 4. **Implement.** Assign a fresh bounded Astra 6.3 worker via Codex with a self-contained brief: goal, spec path, files to read first, rules and the report wanted. Do not use `fork`: a fork inherits the whole conversation and burns hundreds of thousands of tokens of context on every step. Tell it:
    - every saved file must stay syntactically valid, because the backend reloads live;

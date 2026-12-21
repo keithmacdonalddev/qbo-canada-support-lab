@@ -1,6 +1,6 @@
 # Roles, limits and pitfalls
 
-Use the local [model policy](../../../../docs/agent-harness/MODEL_SELECTION.md) and [check contract](../../../../docs/agent-harness/DETERMINISTIC_TEST_EXECUTION.md). Astra 6.3 leads and implements with one fresh worker per file set. Opus 5.5 independently reviews sanitized plans and outcomes. Keep the qbo-safety-reviewer for writes and operation state. Sol 6.2 Low runs exact checks, with one file per test command. Use Terra for authorized browser work. Respect live company boundaries even when testing.
+Use the local [model policy](../../../../docs/agent-harness/MODEL_SELECTION.md) and [check contract](../../../../docs/agent-harness/DETERMINISTIC_TEST_EXECUTION.md). Astra 6.3 leads and implements with one fresh worker per file set. Opus 5.6 independently reviews sanitized plans and outcomes. Keep the qbo-safety-reviewer for writes and operation state. Sol 6.2 Low runs exact checks, with one file per test command. Use Terra for authorized browser work. Respect live company boundaries even when testing.
 
 ## Accountant workflow conventions
 

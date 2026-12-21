@@ -35,7 +35,7 @@ A missing model blocks only its browser task; continue independent authorized wo
 
 ## Coding-agent models and deterministic checks
 
-Follow [MODEL_SELECTION.md](docs/agent-harness/MODEL_SELECTION.md) in both clients. Astra 6.3 High or XHigh leads, plans and builds according to difficulty. Independent Opus 5.5 High or XHigh challenges the plan before material edits and reviews direct outcome evidence before closeout, with at most two rounds per piece. Preserve separate specialist reviews. Verify effective settings and leave saved assignments and application models alone.
+Follow [MODEL_SELECTION.md](docs/agent-harness/MODEL_SELECTION.md) in both clients. Astra 6.3 High or XHigh leads, plans and builds according to difficulty. Independent Opus 5.6 High or XHigh challenges the plan before material edits and reviews direct outcome evidence before closeout, with at most two rounds per piece. Preserve separate specialist reviews. Verify effective settings and leave saved assignments and application models alone.
 
 Use [the execution contract](docs/agent-harness/DETERMINISTIC_TEST_EXECUTION.md) for checks and reruns. Sol 6.2 Low executes them. Medium is limited to selection or unclear output. The local 2026-12-12 policy supersedes global defaults and the 2026-10-29 `test-runner` and direct Codex routes. The lead may run authorized checks directly only on runner unavailability, never to bypass a refusal.
 

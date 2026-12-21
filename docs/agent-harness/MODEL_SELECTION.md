@@ -5,7 +5,7 @@ The owner’s [local standard](DEVELOPMENT_STANDARD.md) 2026.12.12-1 applies to 
 | Work | Required route |
 | --- | --- |
 | Lead, planning and implementation | Astra 6.3 High for ordinary work, XHigh for difficult or cross-cutting decisions. Select an explicit Codex subagent or relay the bounded assignment from Claude Code through the local Codex CLI. |
-| Independent plan challenge and outcome review | A separate Opus 5.5 High or XHigh reviewer, matched to difficulty. Follow [review gates](ACCEPTANCE_AND_REVIEW.md) before material edits and before closing. |
+| Independent plan challenge and outcome review | A separate Opus 5.6 High or XHigh reviewer, matched to difficulty. Follow [review gates](ACCEPTANCE_AND_REVIEW.md) before material edits and before closing. |
 | Deterministic checks and reruns | Sol 6.2 Low via the [local runner](DETERMINISTIC_TEST_EXECUTION.md). Medium only for choosing checks or interpreting unclear output. |
 | Authorized non-browser live evidence | Astra 6.3 Low within the exact existing target, action, budget and evidence boundaries. Preserve stricter specialist or operator requirements. |
 | All browser work | Owner mandate 2026-11-04 overrides general evidence routing. Explicit `gpt-6.1-terra` subagent at `medium` for routine tasks or `high` for a specific difficult or previously failed task. |
@@ -14,7 +14,7 @@ Verify the effective model, effort, permissions and scope for each invocation. A
 
 ## Independent review from either client
 
-Use `node scripts/agent-harness/opus-review.mjs high` or replace `high` with `xhigh`. Supply only redacted, task-specific evidence on private stdin (up to 120,000 bytes). No tools, repository discovery, credentials, raw company records or transcripts. Verify effective effort, `claude-opus-5-5` identity and zero tools before accepting a review. Keep `CHANGES` and `INSUFFICIENT` open. A `PASS` covers only the supplied evidence. Send the requested outcome, proposed scope and hazards for the plan, then the actual change, direct proof, tests and remaining uncertainty for the outcome. Limit review to two rounds per piece. Report unresolved issues. The lead owns acceptance and the distinct domain reviews.
+Use `node scripts/agent-harness/opus-review.mjs high` or replace `high` with `xhigh`. Supply only redacted, task-specific evidence on private stdin (up to 120,000 bytes). No tools, repository discovery, credentials, raw company records or transcripts. Verify effective effort, `claude-opus-5-6` identity and zero tools before accepting a review. Keep `CHANGES` and `INSUFFICIENT` open. A `PASS` covers only the supplied evidence. Send the requested outcome, proposed scope and hazards for the plan, then the actual change, direct proof, tests and remaining uncertainty for the outcome. Limit review to two rounds per piece. Report unresolved issues. The lead owns acceptance and the distinct domain reviews.
 
 ## Browser exception
 

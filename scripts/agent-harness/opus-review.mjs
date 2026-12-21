@@ -5,7 +5,7 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const model = 'claude-opus-5-5';
+const model = 'claude-opus-5-6';
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const limit = 120000;
 

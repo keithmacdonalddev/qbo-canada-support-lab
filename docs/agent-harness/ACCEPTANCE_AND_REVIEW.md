@@ -14,7 +14,7 @@ For documentation-only work and small isolated corrections, state the result and
 
 ## Independent review
 
-Use [independent Opus 5.5 High or XHigh review](MODEL_SELECTION.md#independent-review-from-either-client) to challenge the plan before material edits and judge the actual outcome against direct evidence before closeout. The lead coordinates review of a shared piece once across workers. Allow at most two rounds per piece. Address findings, inspect the resulting changes and leave any unresolved gate explicit. No reviewer authorizes its own changes or live actions.
+Use [independent Opus 5.6 High or XHigh review](MODEL_SELECTION.md#independent-review-from-either-client) to challenge the plan before material edits and judge the actual outcome against direct evidence before closeout. The lead coordinates review of a shared piece once across workers. Allow at most two rounds per piece. Address findings, inspect the resulting changes and leave any unresolved gate explicit. No reviewer authorizes its own changes or live actions.
 
 Before completing changes to QBO write paths, OAuth/tokens, stored keys, AI plan/tool execution, MongoDB mutation, backend startup, shared auth or route contracts, or coding-harness command execution, obtain a distinct read-only implementation review and a distinct safety review of the current change and evidence. For a materially new mutation architecture or migration, challenge the scope before source writes as well. A reviewer does not approve its own implementation or authorize live operations.
 
