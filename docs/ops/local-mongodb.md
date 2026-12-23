@@ -14,6 +14,8 @@ Protected source snapshots, checksums, the original environment backup, local cr
 
 ## Backups and recovery
 
-The existing backup script uses a cluster-wide authenticated `mongodump --oplog --gzip` with no database restriction, so any future successful run includes `qbo-support-lab`. The DLsocial operations guide records a Windows task named `DLsocial MongoDB Daily Backup`, scheduled for 03:00 local time, retaining 14 archives under `C:/ProgramData/DLsocial/MongoDB/backups`. This migration could not verify its current task status because Task Scheduler access was denied; scheduled-backup readiness remains unverified. Configuration and credentials remain in the existing protected MongoDB setup.
+Since 2026-12-23 (new Windows on this PC), the Windows task `qbo Database Backup` backs up `qbo-support-lab` every day at 03:00, or at the next chance if the PC was off. It runs `%LOCALAPPDATA%/TestDataLab/database-backups/backup.cjs`, which dumps the database from D: to that folder on C:, restores the dump into a throwaway local database, compares the record count of every collection, and only then keeps it. The newest 14 are kept. `status.json` there holds the last result, and a failure leaves `qbo backup problem.txt` on the owner's desktop. `README.txt` there has the recovery steps. The archives contain private sign-in and QuickBooks tokens: never expose or commit them.
+
+The older cluster-wide task `DLsocial MongoDB Daily Backup` was not carried over to this Windows. DLsocial's own databases in the same service are therefore not backed up here.
 
 The migration also created `local-after-migration.archive.gz`, containing just Test Data Lab. To recover, restore a verified archive into an isolated database first, verify records and indexes, and then authorize a cutover. Backups stored on this PC do not protect against loss of the whole PC.
