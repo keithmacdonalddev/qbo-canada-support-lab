@@ -1,8 +1,12 @@
 # Local MongoDB for Test Data Lab
 
-Migrated on 2026-10-04 (local time). Test Data Lab uses database `qbo-support-lab` on `127.0.0.1:27017` in the existing authenticated `DLsocialMongoDB` Windows service. Its account `test_data_lab` has read/write access only to this database. The listener accepts localhost connections; authentication remains enabled.
+Migrated on 2026-10-04 (local time). Test Data Lab uses database `qbo-support-lab` on `127.0.0.1:27017` in the authenticated `qboDatabase` Windows service, which belongs to this app alone. Its account `test_data_lab` has read/write access only to this database. The listener accepts localhost connections; authentication remains enabled.
 
-The service starts automatically with Windows. Database files are under `D:\DLsocial\mongodb`; D: must be available. The single-member replica set is `dlsocial-local`. This is shared infrastructure with DLsocial, with separate databases and app accounts. Do not stop or reconfigure the service as part of ordinary app startup.
+The service starts automatically with Windows. Everything it needs is on C:. Programs: `C:\Program Files\MongoDB` (JE's history archive runs its own separate database from the same program folder). Settings, log and data: `C:\ProgramData\qbo-database`. The database administrator login is in `%LOCALAPPDATA%\TestDataLab\qbo-database-admin.json`; never expose or commit it. Do not stop or reconfigure the service as part of ordinary app startup.
+
+On 2026-12-23 the owner had it moved from the shared `DLsocialMongoDB` service on D: into this one. All 168,903 records, 43 collections, indexes and options were identical before and after. The old files on D: were left untouched and are no longer used.
+
+**Do not rename the replica set.** Its internal label is still `dlsocial-local`, at `localhost:27017`. `deployment()` in `business-storage-setup.js` hashes both into the saved setup approvals, and the agent login is bound to the same address, so a different label or host makes the app refuse company work.
 
 The ignored root `.env` contains the local connection credential. Normal app startup remains `npm run dev`. QuickBooks production access is unchanged and still requires the internet.
 
@@ -14,8 +18,8 @@ Protected source snapshots, checksums, the original environment backup, local cr
 
 ## Backups and recovery
 
-Since 2026-12-23 (new Windows on this PC), the Windows task `qbo Database Backup` backs up `qbo-support-lab` every day at 03:00, or at the next chance if the PC was off. It runs `%LOCALAPPDATA%/TestDataLab/database-backups/backup.cjs`, which dumps the database from D: to that folder on C:, restores the dump into a throwaway local database, compares the record count of every collection, and only then keeps it. The newest 14 are kept. `status.json` there holds the last result, and a failure leaves `qbo backup problem.txt` on the owner's desktop. `README.txt` there has the recovery steps. The archives contain private sign-in and QuickBooks tokens: never expose or commit them.
+Since 2026-12-23 (new Windows on this PC), the Windows task `qbo Database Backup` backs up `qbo-support-lab` every day at 03:00, or at the next chance if the PC was off. It runs `%LOCALAPPDATA%/TestDataLab/database-backups/backup.cjs`, which dumps the database to that folder, restores the dump into a throwaway local database, compares the record count of every collection, and only then keeps it. The newest 14 are kept. `status.json` there holds the last result, and a failure leaves `qbo backup problem.txt` on the owner's desktop. `README.txt` there has the recovery steps. The archives contain private sign-in and QuickBooks tokens: never expose or commit them.
 
-The older cluster-wide task `DLsocial MongoDB Daily Backup` was not carried over to this Windows. DLsocial's own databases in the same service are therefore not backed up here.
+The live data and these backups are on the same drive, so they do not protect against losing that drive.
 
 The migration also created `local-after-migration.archive.gz`, containing just Test Data Lab. To recover, restore a verified archive into an isolated database first, verify records and indexes, and then authorize a cutover. Backups stored on this PC do not protect against loss of the whole PC.
