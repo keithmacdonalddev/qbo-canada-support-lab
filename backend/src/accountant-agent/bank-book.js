@@ -93,6 +93,25 @@ function createBankBook({ scope, broker = null, models = null, otherLedger = nul
     return { rows, m };
   }
 
+  // A feed line recorded as a transfer on the QuickBooks screen also moves money at the other account.
+  // When that one is an older account, its bank hears of it here.
+  async function otherSides(account) {
+    if (!broker.adopt) return [];
+    const since = new Date(new Date(account.books?.transfersFrom || account.createdAt || account.openedOn).getTime() - 3600000).toISOString().slice(0, 19) + 'Z', told = [];
+    for (const [entity, from, to] of [['Transfer', 'FromAccountRef', 'ToAccountRef'], ['CreditCardPayment', 'BankAccountRef', 'CreditCardAccountRef']]) {
+      for (let start = 1, rows; start === 1 || rows.length === 1000; start += 1000) {
+        rows = await broker.query("select * from " + entity + " where MetaData.CreateTime >= '" + since + "' startposition " + start + ' maxresults 1000');
+        for (const record of rows) {
+          const sides = [record[from]?.value, record[to]?.value].map(String), other = sides.find(id => id !== account.accountId);
+          if (!sides.includes(account.accountId) || !/^\d+$/.test(other || '') || await Accounts.findById(keyOf(other)).lean()) continue;
+          const row = await broker.adopt({ entity, record, reason: 'Recorded on the QuickBooks bank feed screen for ' + account.name });
+          if (row) told.push({ entity, id: row.qboId, date: record.TxnDate, otherAccountId: other, bank: row.bank || 'will be retried' });
+        }
+      }
+    }
+    return told;
+  }
+
   const api = {
     async bankFirst() {
       const s = scope(), rows = await Accounts.find({ environment: s.environment, realmId: s.realmId }).sort({ name: 1 }).lean();
@@ -181,7 +200,7 @@ function createBankBook({ scope, broker = null, models = null, otherLedger = nul
     },
     // Counted from QuickBooks itself: what arrived and what carries the reconciled mark.
     async checkBooks(accountId) {
-      const account = await find(accountId), months = {};
+      const account = await find(accountId), months = {}, began = new Date(), transfers = await otherSides(account);
       for (let year = Number(account.openedOn.slice(0, 4)), last = Number(today().slice(0, 4)); year <= last; year++) {
         const report = await broker.report('GeneralLedger', { account: account.accountId, start_date: year + '-01-01', end_date: year + '-12-31', columns: 'tx_date,txn_type,is_cleared' });
         const at = name => (report.Columns?.Column || []).findIndex(c => (c.MetaData || []).some(m => m.Name === 'ColKey' && m.Value === name));
@@ -190,8 +209,8 @@ function createBankBook({ scope, broker = null, models = null, otherLedger = nul
         const walk = rows => { for (const r of rows || []) { if (r.Rows?.Row) walk(r.Rows.Row); const c = r.ColData; if (!c || !isDay(c[date]?.value)) continue; const m = months[c[date].value.slice(0, 7)] ||= { lines: 0, cleared: 0, reconciled: 0 }; m.lines++; if (c[mark]?.value === 'R') m.reconciled++; else if (c[mark]?.value === 'C') m.cleared++; } };
         walk(report.Rows?.Row);
       }
-      await Accounts.updateOne({ _id: account._id }, { $set: { books: { at: new Date(), months } } });
-      return api.months(accountId);
+      await Accounts.updateOne({ _id: account._id }, { $set: { books: { at: began, transfersFrom: began, months } } });
+      return { ...await api.months(accountId), ...(transfers.length ? { transfers } : {}) };
     },
   };
   return api;

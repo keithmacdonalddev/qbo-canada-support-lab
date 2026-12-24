@@ -112,7 +112,7 @@ function createAccountantService(options = {}) {
     return Boolean(mine);
   }
 
-  const book = () => bankBook ||= require('./bank-book').createBankBook({ scope: () => ({ environment: agent.environment, realmId: agent.realmId }), broker: broker && { get: path => broker.get(path), report: (name, params) => broker.report(name, params) } });
+  const book = () => bankBook ||= require('./bank-book').createBankBook({ scope: () => ({ environment: agent.environment, realmId: agent.realmId }), broker: broker && { get: path => broker.get(path), report: (name, params) => broker.report(name, params), query: text => broker.query(text), adopt: input => broker.adopt(input) } });
   async function setUp() {
     const describe = () => ({ environment: agent.environment, realmId: agent.realmId, ownerId: agent.ownerId });
     bankLink = options.bankLink || require('./bank-link').createBankLink();

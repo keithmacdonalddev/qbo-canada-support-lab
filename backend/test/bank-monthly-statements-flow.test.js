@@ -759,6 +759,7 @@ async function sdkDelivery(h, options = {}) {
       store: h.store,
       now: options.now || (() => Date.parse('2026-11-27T14:00:00Z')),
       authorize: async () => {},
+      bankFirst: async () => null,
       getAccount: options.getAccount || (async () => ({
         Id: '50',
         Active: true,
@@ -1274,6 +1275,7 @@ async function pairedSdkFixture(peerType = 'Bank') {
       },
       Amount: 10
     },
+    bankFirst: async () => null,
     getAccount: async (s, id) => ({
       Id: id,
       Active: true,

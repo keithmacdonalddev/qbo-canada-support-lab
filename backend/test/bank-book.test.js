@@ -12,9 +12,9 @@ function store() {
   };
 }
 const col = (...names) => ({ Column: names.map(Value => ({ MetaData: [{ Name: 'ColKey', Value }] })) });
-const open = async (type = 'Bank') => {
+const open = async (type = 'Bank', extra = {}) => {
   const book = createBankBook({ scope: () => ({ environment: 'production', realmId: '1' }), models: store(), otherLedger: async id => id === '9', today: () => '2025-03-10',
-    broker: { get: async () => ({ Account: { Name: 'Card, "A"', AccountType: type, CurrencyRef: { value: 'CAD' } } }), report: async () => ({ Columns: col('tx_date', 'txn_type', 'is_cleared'), Rows: { Row: [{ Rows: { Row: [['2025-01-05', 'R'], ['2025-01-20', 'C']].map(([d, c]) => ({ ColData: [{ value: d }, { value: 'Expense' }, { value: c }] })) } }] } }) } });
+    broker: { ...extra, get: async () => ({ Account: { Name: 'Card, "A"', AccountType: type, CurrencyRef: { value: 'CAD' } } }), report: async () => ({ Columns: col('tx_date', 'txn_type', 'is_cleared'), Rows: { Row: [{ Rows: { Row: [['2025-01-05', 'R'], ['2025-01-20', 'C']].map(([d, c]) => ({ ColData: [{ value: d }, { value: 'Expense' }, { value: c }] })) } }] } }) } });
   await book.openAccount({ accountId: '7', openedOn: '2025-01-01', openingMinor: 1000 }); return book;
 };
 const line = (ref, date, amountMinor, description = 'POS PURCHASE 4417') => ({ ref, date, amountMinor, description });
@@ -41,4 +41,13 @@ test('lines, files and statements agree, and the past is fixed once it left the 
 test('a card balance is what is owed', async () => {
   const book = await open('Credit Card'); await book.addLines('7', [line('c-1', '2025-01-05', -2500), line('c-2', '2025-01-06', 1000)]);
   const { byMonth } = await book.months('7'); assert.deepEqual(byMonth.map(m => m.closingMinor), [2500, 2500, 2500]);
+});
+test('a transfer recorded on the QuickBooks feed screen is passed to the other bank, not to another bank-first account', async () => {
+  const asked = [], adopted = [], book = await open('Bank', {
+    query: async text => { asked.push(text); return / Transfer /.test(text) ? [{ Id: '1', TxnDate: '2025-03-09', FromAccountRef: { value: '7' }, ToAccountRef: { value: '50' } }, { Id: '2', FromAccountRef: { value: '50' }, ToAccountRef: { value: '51' } }, { Id: '3', FromAccountRef: { value: '8' }, ToAccountRef: { value: '7' } }] : []; },
+    adopt: async ({ entity, record }) => adopted.includes(record.Id) ? null : (adopted.push(record.Id), { qboId: record.Id, entity, bank: [{ accountId: '50', status: 'pending' }] }) });
+  await book.openAccount({ accountId: '8', openedOn: '2025-01-01' });
+  const { transfers } = await book.checkBooks('7');
+  assert.deepEqual(adopted, ['1']); assert.equal(transfers[0].otherAccountId, '50'); assert.equal(asked.length, 2); assert.match(asked[0], /CreateTime >= '\d{4}-\d\d-\d\dT[\d:]{8}Z'/);
+  assert.equal((await book.checkBooks('7')).transfers, undefined);
 });

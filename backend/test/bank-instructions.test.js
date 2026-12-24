@@ -8,7 +8,7 @@ const clone=v=>structuredClone(v),scope={environment:'sandbox',realmId:'123',con
 const at=(row,key)=>key.split('.').reduce((v,k)=>v?.[k],row);
 const matches=(row,filter)=>Object.entries(filter).every(([k,w])=>w && typeof w==='object' && '$in' in w?w.$in.includes(at(row,k)):at(row,k)===w);
 const chain=value=>({session(){return this;},select(){return this;},maxTimeMS(){return this;},sort(){return this;},limit(n){if(Array.isArray(value))value=value.slice(0,n);return this;},lean:async()=>clone(value)});
-function fixture() {
+function fixture({bankFirst}={}) {
   const runs=new Map(),receipts=new Map(),events=new Map(),ledgers=new Map(),accounts=new Map(),authorities=new Map(),calls=[],fences=[];
   let sequence=0,failEvent=null,loseCommit=false,queue=Promise.resolve();
   const models={GeneralWriteRuns:{findOne:f=>chain([...runs.values()].find(r=>matches(r,f)) || null),find:f=>chain([...runs.values()].filter(r=>matches(r,f))),findOneAndUpdate:(f,u)=>{const row=[...runs.values()].find(r=>matches(r,f));if(row){Object.assign(row,clone(u.$set));row.revision+=(u.$inc?.revision || 0);}return chain(row || null);}},Receipts:{findOne:f=>chain([...receipts.values()].find(r=>matches(r,f)) || null)},Authorities:{findOne:f=>chain([...authorities.values()].find(r=>matches(r,f)) || null)}};
@@ -31,7 +31,7 @@ function fixture() {
     const run={_id:runId,contract:'general-write-v1',...scope,ownerId,actorId:ownerId,decisionKey:receipt.general.decisionKey,status:ops.some(o=>o.fault)?'needs-correction':'complete',plan:{operations:ops.map(({op,ref,entity,payload})=>({op,ref,entity,payload}))},batches:[batch],items:Object.fromEntries(ops.map((o,n)=>[o.ref,o.fault?{outcome:'fault',entity:o.entity,op:o.op}:{outcome:'saved',complete:true,entity:o.entity,op:o.op,attempt:1,request:clone(o.payload),qboId:response[n][o.entity==='CreditCardPayment'?'CreditCardPaymentTxn':o.entity].Id,record:clone(response[n][o.entity==='CreditCardPayment'?'CreditCardPaymentTxn':o.entity])}])),revision:0};
     run.bankDelivery={version:1,status:'pending',sourceHash:acceptedSourceHash(run.items),queuedAt:'2026-11-04T12:00:00Z',attempts:0,results:[]};runs.set(runId,run);receipts.set(receiptId,receipt);return {run,receipt,batch};
   }
-  const service=createBankInstructionService({models,store,now:()=>Date.parse('2026-11-04T13:00:00Z'),getAccount:async(_s,id)=>clone(accounts.get(id) || null),authorize:async b=>calls.push({action:b.action,actorId:b.actorId,session:Boolean(b.session)})});
+  const service=createBankInstructionService({models,store,now:()=>Date.parse('2026-11-04T13:00:00Z'),getAccount:async(_s,id)=>clone(accounts.get(id) || null),bankFirst:bankFirst||(async()=>null),authorize:async b=>calls.push({action:b.action,actorId:b.actorId,session:Boolean(b.session)})});
   return {service,models,store,runs,receipts,events,ledgers,accounts,authorities,calls,fences,createRun,account,instructions:()=>[...events.values()].filter(e=>e.kind==='instruction'),fail:id=>failEvent=id,loseCommit:()=>loseCommit=true};
 }
 test('an accepted direct receipt is independently pending once; baseline and posted balance stay frozen',async()=>{
@@ -150,4 +150,20 @@ test('physical cash needs no bank delivery: a bank-to-petty-cash transfer keeps 
   const [only]=h.instructions();assert.equal(h.instructions().length,1);
   assert.equal(only.accountId,'50');assert.equal(only.payload.amountMinor,-20000);assert.equal(only.payload.pairedEventId,null);assert.equal(only.payload.settlementGroupId,null);assert.equal(only.payload.cashCounterpartAccountId,'120');
   assert.ok(!h.ledgers.has('120'));
+});
+test('money between an older account and one that starts at the bank reaches the older bank once, without waiting for account sync',async()=>{
+  const h=fixture({bankFirst:async(_s,id)=>id==='139'?{kind:'bank',currency:'CAD'}:id==='140'?{kind:'card',currency:'CAD'}:null});
+  const base={TxnDate:'2026-11-05',CurrencyRef:{value:'CAD'}};
+  const {run}=h.createRun([{ref:'out',entity:'Transfer',payload:{...base,Amount:200,FromAccountRef:{value:'50'},ToAccountRef:{value:'139'}}},{ref:'card',entity:'CreditCardPayment',payload:{...base,Amount:75,BankAccountRef:{value:'139'},CreditCardAccountRef:{value:'85'}}},{ref:'own',entity:'CreditCardPayment',payload:{...base,Amount:10,BankAccountRef:{value:'139'},CreditCardAccountRef:{value:'140'}}},{ref:'sale',entity:'Payment',payload:{...base,DepositToAccountRef:{value:'139'},TotalAmt:5}}]);
+  const result=await h.service.deliver(bound,run._id);
+  assert.equal(result.status,'complete');assert.deepEqual(result.results.map(r=>r.status),['pending','pending','excluded','excluded']);
+  assert.deepEqual(h.instructions().map(i=>[i.accountId,i.payload.amountMinor,i.payload.cashCounterpartAccountId,i.payload.pairedEventId]).sort(),[['50',-20000,'139',null],['85',7500,'139',null]]);
+  await h.service.deliver(bound,run._id,{force:true});assert.equal(h.instructions().length,2);
+});
+test('one QuickBooks record logged twice by the accountant moves the older bank once and leaves nothing failing',async()=>{
+  const {runFor}=require('../src/accountant-agent/bank-link'),h=fixture({bankFirst:async(_s,id)=>id==='139'?{kind:'bank',currency:'CAD'}:null});
+  const record={Id:'900',TxnDate:'2026-11-04',Amount:40,CurrencyRef:{value:'CAD'},FromAccountRef:{value:'139'},ToAccountRef:{value:'50'}},rows=['screen','late'].map(k=>({_id:C.hash(k),...scope,ownerId,key:k,reason:k,op:'create',entity:'Transfer',status:'saved',qboId:'900',requestId:k,body:JSON.stringify(k==='late'?{Amount:40}:record),record}));
+  h.models.Changes={findOne:f=>chain(rows.find(r=>matches(r,f))||null)};
+  const seen=[];for(const row of rows){const run={...runFor(row),revision:0};h.runs.set(run._id,run);seen.push(await h.service.deliver(bound,run._id));}
+  assert.deepEqual(seen.map(v=>[v.status,v.results[0].status]),[['complete','pending'],['complete','excluded']]);assert.deepEqual(h.instructions().map(i=>i.payload.amountMinor),[4000]);
 });

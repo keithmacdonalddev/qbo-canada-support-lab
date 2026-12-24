@@ -272,3 +272,19 @@ test('a Codex session reads, redirects, answers and closes', async () => {
   const result = await session.done; assert.equal(result.ok, true); assert.equal(result.sessionId, 't1');
   assert.ok(events.some(e => e.unifiedWindows?.seven_day.utilization === 0.82)); assert.ok(events.some(e => e.message?.content[0].is_error)); assert.ok(events.some(e => e.message?.content[0].text === 'Done'));
 });
+test('a transfer found on the QuickBooks screen is logged once and proven to the bank, never sent', async () => {
+  const told = [], { api, sent, changes } = broker({ bank: { deliver: async row => { told.push(copy(row)); return [{ accountId: '50', status: 'pending' }]; } } });
+  const record = { Id: '900', TxnDate: '2026-12-23', Amount: 40, CurrencyRef: { value: 'CAD' }, FromAccountRef: { value: '139' }, ToAccountRef: { value: '50' } }, found = { entity: 'Transfer', record, reason: 'Recorded on the bank feed screen' };
+  const both = await Promise.all([api.adopt(found), api.adopt(found)]);
+  assert.deepEqual(both.map(Boolean).sort(), [false, true]); assert.equal(sent.length, 0); assert.equal(changes.rows.length, 1); assert.equal(told.length, 1);
+  assert.equal(movesMoney(told[0]), true); const run = runFor(told[0]);
+  const proof = await proveDirect({ scope: { environment: 'production', realmId: REALM, connectionId: CONNECTION }, run, ref: Object.keys(run.items)[0], Changes: changes });
+  assert.equal(proof.record.Id, '900');
+});
+test('a feed transfer undone and recorded again moves the bank once; a second real one moves it again', async () => {
+  let there = []; const told = [], { api, client, changes } = broker({ bank: { deliver: async row => { told.push(row.qboId); return []; } } });
+  client.apiCall = async () => ({ QueryResponse: there.length ? { Transfer: there.map(Id => ({ Id })) } : {} });
+  const found = Id => ({ entity: 'Transfer', record: { Id, TxnDate: '2026-12-23', Amount: 40, FromAccountRef: { value: '139' }, ToAccountRef: { value: '50' } }, reason: 'Recorded on the bank feed screen' });
+  await api.adopt(found('900')); await api.adopt(found('901')); assert.deepEqual(told, ['900']); assert.ok(changes.rows[1].bankRunId);
+  there = ['901']; await api.adopt(found('902')); assert.deepEqual(told, ['900', '902']);
+});

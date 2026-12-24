@@ -338,6 +338,7 @@ async function fixture(entity = 'Transfer') {
     models,
     store,
     authorize: async () => {},
+    bankFirst: async () => null,
     getAccount: async (s, id) => accounts.get(id),
     now: () => Date.parse('2026-11-04T13:00:00Z')
   });

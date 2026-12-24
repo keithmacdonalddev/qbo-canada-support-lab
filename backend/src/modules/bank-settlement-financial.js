@@ -19,8 +19,8 @@ function settlementLegs(entity, r) {
   if (entity === 'TaxPayment') return [leg(ref(r.PaymentAccountRef),r.PaymentAmount,-1,'tax-payment')];
   return [];
 }
-// Legs that move money at a bank. A transfer to or from physical cash keeps only
-// its bank leg; the instruction names the cash account it skipped.
+// Legs that move money at a bank. A transfer to or from physical cash, or an account that
+// starts at the bank, keeps only its other leg; the instruction names the account it skipped.
 function bankLegs(legs, cashCounterpartAccountId, accountId) {
   if (!cashCounterpartAccountId) return legs;
   if (cashCounterpartAccountId === accountId || !legs.some(l => l.accountId === cashCounterpartAccountId)) return null;

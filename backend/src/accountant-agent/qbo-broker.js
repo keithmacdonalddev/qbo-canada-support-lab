@@ -292,6 +292,34 @@ function createQboBroker({
     return result(await saved(row, await get(row.entity.toLowerCase() + '/' + target), null, null));
   }
 
+  // A record QuickBooks made on its own screen, found afterwards. It goes in the log like any other
+  // change, and to the bank. Null when it is already there.
+  async function adopt({ entity, record, reason }) {
+    const id = String(record?.Id || ''), prefix = 'quickbooks-screen:' + entity.toLowerCase() + ':', key = prefix + id;
+    if (!/^\d{1,30}$/.test(id)) throw fail('That record has no Id.');
+    return alone(idFor(prefix), async () => {
+      const { scope, ownerId } = await company(), at = new Date(now());
+      const same = { environment: scope.environment, realmId: scope.realmId, op: 'create', entity: { $in: [entity, entity.toLowerCase()] } };
+      if (await Changes.findOne({ ...same, qboId: id }).lean()) return null;
+      const again = await undone(entity, record, same);
+      const row = (await Changes.create({ _id: idFor(key), environment: scope.environment, realmId: scope.realmId, key, connectionId: scope.connectionId, ownerId, reason: again ? reason + ' (again, after it was undone)' : reason, op: 'create', entity, input: record, inputHash: C.hash({ found: key }), body: JSON.stringify(record), requestId: idFor(key).slice(0, 40), status: 'saved', record, qboId: id, summary: summarize(entity, record), ...(again ? { bankRunId: again } : {}), at })).toObject();
+      if (again) row.bank = 'already there from the first time it was recorded';
+      else if (bank) try { row.bank = await bank.deliver(row); } catch { /* the bank link retries by itself */ }
+      onChange(publicChange(row));
+      return row;
+    });
+  }
+  // Undo on the feed screen deletes the record, and recording the line again makes a new one. The bank
+  // moved the money once: find the movement whose QuickBooks records are all gone.
+  async function undone(entity, record, same) {
+    const facts = r => JSON.stringify([r?.TxnDate, Number(r?.Amount), r?.CurrencyRef?.value || null, ...['FromAccountRef', 'ToAccountRef', 'BankAccountRef', 'CreditCardAccountRef'].map(name => r?.[name]?.value || null)]);
+    const rows = (await Changes.find({ ...same, status: 'saved', key: new RegExp('^quickbooks-screen:' + entity.toLowerCase() + ':') }).lean()).filter(row => facts(row.record) === facts(record));
+    if (!rows.length) return null;
+    const there = new Set((await query('select Id from ' + entity + " where Id in ('" + rows.map(row => row.qboId).join("','") + "')")).map(r => String(r.Id))), runs = new Map();
+    for (const row of rows) { const run = row.bankRunId || require('./bank-link').runIdFor(row._id); runs.set(run, runs.get(run) || there.has(row.qboId)); }
+    return [...runs].find(([, exists]) => !exists)?.[0] || null;
+  }
+
   async function changes({ limit = 50, search = '', status = null, turnId = null, before = null } = {}) {
     const { environment: env, realmId } = agent(), filter = { environment: env, realmId };
     if (search) { const text = new RegExp(String(search).slice(0, 200).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'); filter.$or = [{ key: text }, { summary: text }, { reason: text }, { entity: text }, { qboId: String(search) }]; }
@@ -320,6 +348,6 @@ function createQboBroker({
     });
     return open.length;
   }
-  return { company, get, query, report, write, attach, settle, changes, counts, recover };
+  return { company, get, query, report, write, attach, settle, adopt, changes, counts, recover };
 }
 module.exports = { createQboBroker, publicChange, summarize, recordIn };

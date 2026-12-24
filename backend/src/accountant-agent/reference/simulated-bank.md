@@ -24,7 +24,9 @@ You decide what happened in the business; the bank keeps it, makes the files and
 
 Once a day is in a file or a statement, the bank's past is fixed: a mistake is corrected by a later line, as at a real bank. Finish a period's lines before making its file.
 
-Records you save through the helper in a bank-first account do not reach the bank by themselves. When a payment should be matched rather than added, save the record in QuickBooks and add the bank line for it, a day or two later as banks do. Transfers and card payments between two bank-first accounts need a line on both sides. Do not move money between a bank-first account and an older account: the older account's bank would not see it. Start and fund bank-first accounts with sales, owner money or a loan that arrives there.
+Records you save through the helper in a bank-first account do not reach the bank by themselves. When a payment should be matched rather than added, save the record in QuickBooks and add the bank line for it, a day or two later as banks do. Transfers and card payments between two bank-first accounts need a line on both sides.
+
+Money between a bank-first account and an older account works too. Save the `Transfer` or `CreditCardPayment` in QuickBooks: the older account's bank takes its side from the record, and you add the line for the bank-first side. If you record a feed line as a transfer on the QuickBooks screen instead, `checkBooks` finds it and passes the other side on; its reply lists them under `transfers`. Run it before you undo such a line and after you record it again, so the bank can tell it is the same money. The older bank posts the next banking day after it hears of it, never in the past, and refuses months it has already closed, so date these within the last few days. In a history of past years, fund bank-first accounts with sales, owner money or a loan that arrives there.
 
 ## Older accounts
 
