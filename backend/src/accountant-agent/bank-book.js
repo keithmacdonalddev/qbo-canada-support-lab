@@ -15,7 +15,8 @@ const dollars = minor => (minor < 0 ? '-' : '') + Math.floor(Math.abs(minor) / 1
 const grouped = minor => dollars(minor).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 // Plain bank wording: no line breaks, quotes or commas, and nothing a spreadsheet would run.
 const wording = value => String(value ?? '').normalize('NFKD').replace(/[^\x20-\x7e]/g, '').replace(/[",]/g, ' ').replace(/\s+/g, ' ').trim().replace(/^[=+@-]+/, '').trim().slice(0, 120);
-const MAX_LINES = 5000, MAX_FILE_ROWS = 1000, MAX_FILE_BYTES = 340000, BANK = 'Maple Harbour Bank';
+// QuickBooks takes 1000 rows in a file and counts the heading as one (seen live 2026-12-24).
+const MAX_LINES = 5000, MAX_FILE_ROWS = 999, MAX_FILE_BYTES = 340000, BANK = 'Maple Harbour Bank';
 
 function statementPdf({ account, month, rows, openingMinor, closingMinor }) {
   const card = account.kind === 'card', perPage = [30, 40], pages = [], left = [...rows];

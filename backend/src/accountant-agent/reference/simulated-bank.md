@@ -18,7 +18,7 @@ You decide what happened in the business; the bank keeps it, makes the files and
 | `('removeLines', accountId, [ref])` | Only lines not yet covered by a feed file or statement |
 | `('lines', accountId, { from, to, search, offset, limit })` | Lines with your `about` notes |
 | `('months', accountId)` | Every month: opening, in, out, closing, line count, statement issued, and what QuickBooks showed at the last check |
-| `('feedFile', accountId, { from, to })` | The CSV to upload, saved in `work/`; at most 1000 lines. The same days are never given twice (`again: true` returns the same file) |
+| `('feedFile', accountId, { from, to })` | The CSV to upload, saved in `work/`; at most 999 lines. The same days are never given twice (`again: true` returns the same file) |
 | `('statement', accountId, 'YYYY-MM')` | Issues that month's PDF statement, saved in `work/`. In order, once the month is over |
 | `('checkBooks', accountId)` | Counts, in QuickBooks itself, what arrived and what is reconciled per month. The owner sees this as your progress: run it after each batch |
 
