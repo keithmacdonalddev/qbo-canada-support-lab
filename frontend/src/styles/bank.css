@@ -109,3 +109,10 @@
 .bank-feed-detail .bank-history section td:nth-child(2) { width: auto; }
 .bank-feed-detail > .bank-history:first-child td:nth-child(2) { width: auto; min-width: 0; white-space: nowrap; }
 .bank-text-link { background: none; border: 0; padding: 0; font: inherit; }
+.bank-feed-detail .bank-history thead th { position: sticky; top: 0; z-index: 1; }
+.bank-feed-detail .bank-download-actions { display: inline-flex; align-items: center; gap: 14px; margin: 0; vertical-align: middle; }
+.bank-feed-detail .bank-download-actions .bank-text-link { margin: 0; padding: 0; min-height: 0; }
+.bank-feed-key { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.bank-feed-key > span::before { content: ''; display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 2px; background: var(--line); }
+.bank-feed-key > .is-entered::before { background: #9dc4bf; }
+.bank-feed-key > .is-reconciled::before { background: #174e49; }

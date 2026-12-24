@@ -22,7 +22,7 @@ function Progress({ account }) {
   const share = (n) => (account.lines ? Math.min(100, (n / account.lines) * 100) : 0)
   return <div className="bank-feed-progress">
     <span className="bank-feed-bar" role="img" aria-label={count(account.reconciled) + ' of ' + count(account.lines) + ' lines reconciled'}><i style={{ width: share(account.inQuickBooks) + '%' }} /><b style={{ width: share(account.reconciled) + '%' }} /></span>
-    <span>{count(account.lines)} at the bank · {count(account.inQuickBooks)} in QuickBooks · {count(account.reconciled)} reconciled</span>
+    <span className="bank-feed-key"><span>{count(account.lines)} lines at the bank</span><span className="is-entered">{count(account.inQuickBooks)} in QuickBooks</span><span className="is-reconciled">{count(account.reconciled)} reconciled</span></span>
   </div>
 }
 
