@@ -124,6 +124,17 @@ function publicBrowserCommand(file,args,timeoutMs){
     });
   });
 }
+// The first command of a session starts agent-browser's background process, which keeps the command's
+// output open. Waiting for that output never ends, so this one is started without any.
+function startBrowser(file,session,timeoutMs){
+  return new Promise((resolve,reject)=>{
+    const failed=browserCode=>reject(Object.assign(Error('App browser command failed.'),{browserCode}));
+    const child=require('node:child_process').spawn(file,['--session',session,'open','about:blank'],{cwd:ROOT,windowsHide:true,shell:false,stdio:'ignore'});
+    const timer=setTimeout(()=>{child.kill();failed('BROWSER_COMMAND_TIMEOUT');},timeoutMs);
+    child.once('error',()=>{clearTimeout(timer);failed('BROWSER_COMMAND_FAILED');});
+    child.once('exit',code=>{clearTimeout(timer);if(code===0)resolve();else failed('BROWSER_COMMAND_FAILED');});
+  });
+}
 async function login(options){
   const meta=await metadata(),credential=await vault('read',meta.credentialId);
   if(credential.accountId!==meta.accountId||credential.realmId!==meta.realmId||credential.targetFingerprint!==meta.targetFingerprint||!access.SECRET.test(credential.secret||''))throw Error('Private credential does not match metadata.');
@@ -135,6 +146,7 @@ async function login(options){
   };
   let phase='open-login-page';
   try{
+    await startBrowser(bin,options.session,60000);
     await command(['open',meta.origin+'/login'],'',120000);
     phase='exchange-private-credential';
     const payload={...credential,origin:meta.origin,actor:options.actor};
