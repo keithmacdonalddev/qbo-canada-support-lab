@@ -384,3 +384,6 @@
 .bw-attention-records a{display:inline-flex;align-items:center;gap:.25rem}
 .bw-notice details{margin:.6rem 0;max-width:70rem}
 .bw-notice details summary{cursor:pointer;font-weight:600}
+
+.bw-handover { margin-bottom: 16px; font-size: 13px; color: var(--ink-2); }
+.bw-handover a { color: var(--link); }

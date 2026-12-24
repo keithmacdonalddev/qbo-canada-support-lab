@@ -4,7 +4,7 @@ import { Tooltip } from '@base-ui/react/tooltip'
 import { ScrollArea } from '@base-ui/react/scroll-area'
 import '../styles/sidebar.css'
 import {
-  WandSparkles, Building2, FileText, Table2, History, Settings, LogOut, LoaderCircle, RefreshCw, ChevronDown, LayoutGrid, PanelLeftClose, PanelLeftOpen, Bot, Layers, Archive, Landmark,
+  WandSparkles, Building2, FileText, Table2, History, Settings, LogOut, LoaderCircle, RefreshCw, ChevronDown, LayoutGrid, PanelLeftClose, PanelLeftOpen, Bot, Layers, Archive, Landmark, MessagesSquare,
 } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
 import { useConnection } from '../context/ConnectionContext'
@@ -15,7 +15,8 @@ import { cn } from '@/lib/utils'
 // Keep continuing business activity, report evidence, support reproduction,
 // company records and the retained history directly accessible.
 const NAV = [
-  { to: '/company', label: 'Business', icon: Building2, match: (p) => p === '/' || (p.startsWith('/company') && !p.startsWith('/company/bank') && !p.startsWith('/company/reports') && !p.startsWith('/company/period-close')) || p.startsWith('/lab') },
+  { to: '/company', label: 'Accountant', icon: MessagesSquare, match: (p) => p === '/' || p === '/company' },
+  { to: '/company/overview', label: 'Business', icon: Building2, match: (p) => (p.startsWith('/company/') && !p.startsWith('/company/bank') && !p.startsWith('/company/reports') && !p.startsWith('/company/period-close')) || p.startsWith('/lab') },
   { to: '/company/bank', label: 'Bank', icon: Landmark, match: (p) => p.startsWith('/company/bank') },
   { to: '/reproduce', label: 'Reproduce', icon: WandSparkles, match: (p) => p.startsWith('/reproduce') || p.startsWith('/cases') },
   { to: '/coverage', label: 'Coverage', icon: LayoutGrid, match: (p) => p.startsWith('/coverage') },
@@ -134,7 +135,7 @@ function ConnectionBar() {
   )
 }
 
-export default function Layout({ children }) {
+export default function Layout({ children, fill = false }) {
   const { user, logout } = useAuth()
   const connection = useConnection()
   const navigate = useNavigate()
@@ -271,7 +272,7 @@ export default function Layout({ children }) {
           </header>
 
           {/* Bound page scrolling below the company strip; the navigation stays put. */}
-          <ScrollArea.Root className="relative min-h-0 min-w-0 flex-1 overflow-clip">
+          {fill ? <main ref={contentRef} tabIndex={-1} aria-label="Page content" className="min-h-0 min-w-0 flex-1 overflow-hidden outline-none">{children}</main> : <ScrollArea.Root className="relative min-h-0 min-w-0 flex-1 overflow-clip">
             <ScrollArea.Viewport
               render={<main />}
               role="main"
@@ -289,7 +290,7 @@ export default function Layout({ children }) {
               <ScrollArea.Thumb className="h-full rounded-full bg-[var(--ink-3)] hover:bg-[var(--ink-2)]" />
             </ScrollArea.Scrollbar>
             <ScrollArea.Corner className="bg-[var(--surface-muted)]" />
-          </ScrollArea.Root>
+          </ScrollArea.Root>}
         </div>
       </div>
     </Tooltip.Provider>

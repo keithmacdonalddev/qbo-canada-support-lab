@@ -125,7 +125,7 @@ function createBankingMirrorReader({Records,Agents,now=()=>Date.now(),wait=ms=>n
   }
  };
 }
-function createBankingRuntime({root=path.resolve(__dirname,'../../..'),workspace=createBankingWorkspaceService(),Records=require('../models/CompanySyncRecord'),Agents=require('../models/BusinessAgent'),Users=require('../models/User'),enabled=()=>process.env.BANKING_OPERATOR_ENABLED==='true'}={}){
+function createBankingRuntime({root=path.resolve(__dirname,'../../..'),workspace=createBankingWorkspaceService(),Records=require('../models/CompanySyncRecord'),Agents=require('../models/BusinessAgent'),Users=require('../models/User'),enabled=()=>process.env.BANKING_OPERATOR_ENABLED==='true'&&!require('../accountant-agent/service').accountantActive()}={}){
  const readVerification=createBankingMirrorReader({Records,Agents});
  const operator=createDefaultBankingOperator({root,workspace,readVerification,getRuleAccounts:async scope=>{const rows=await Records.find({...scope,entity:'Account',deleted:false}).limit(10001).maxTimeMS(5000).lean();if(rows.length>10000)throw new Error('Complete rule account catalog required');return rows.map(r=>r.record);},getAccount:async(scope,id)=>(await Records.findOne({...scope,entity:'Account',qboId:id,deleted:false}).maxTimeMS(5000).lean())?.record,
   resolveRows:async({scope,pkg,before})=>{

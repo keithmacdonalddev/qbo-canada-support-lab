@@ -50,6 +50,8 @@ function createBusinessAgentService(options={}) {
   const requestMeter=options.requestMeter||require('./qbo-request-meter').getQboRequestMeter();
   // The feature check: the latest QuickBooks coverage check, else today's check from the local company copy.
   const coverageFor=options.coverageFor||(scope=>{try{return require('./coverage').getCached(scope.realmId)||management.cachedCoverage(scope);}catch{return null;}});
+  // The new accountant (accountant-agent/) runs this company; this worker then only syncs, runs the daily check and keeps the bank clock.
+  const inCharge=options.accountantInCharge||(options.store?async()=>false:require('../accountant-agent/service').accountantInCharge);
   const jobs=new Map();let interval=null,scanPromise=null,closed=false,lastScanError=null;
   // Today's counted same-day activity under the day's frozen rhythm (saved records only).
   // fresh:true bypasses the display cache (write admission, post-review scheduling).
@@ -143,7 +145,7 @@ function createBusinessAgentService(options={}) {
     const recordedStatus=recoveredError&&row?.status==='attention'&&!diagnosticView.blockers.length&&!business.blockers?.length&&!business.diagnosticsUnavailable&&!lastScanError?'ready':row?.status;
     const reviewRequest=await require('./business-review-request').reviewRequestView(row,{outcomeFor:store.reviewRequestOutcome,usagePause:usageState.pause,now:now()});
     const reviewState={scorecard:lastScore?.scorecard?.day===cadence.localParts(now()).date?lastScore.scorecard:null,recentResolutions:row?management.recentResolutions(await capabilityRequestsFor(row)):[]};
-    return {scope:bound.scope,viewerId:bound.actorId,owner:bound.actorId===bound.ownerId,companyName:bound.companyName,usage:usageState,qboRequests:qboRequests&&!qboRequests.unavailable?{...qboRequests,budget:requests}:qboRequests,configured:Boolean(row),revision:row?.revision||0,settings,
+    return {scope:bound.scope,viewerId:bound.actorId,owner:bound.actorId===bound.ownerId,companyName:bound.companyName,usage:usageState,qboRequests:qboRequests&&!qboRequests.unavailable?{...qboRequests,budget:requests}:qboRequests,configured:Boolean(row),handedOver:await inCharge(bound.scope),revision:row?.revision||0,settings,
       controlReceipt:row?.controlReceipt||null,
       agent:{reviewRequest,attention:diagnosticView.blockers[0]?.recovery||null,id:row?String(row._id):null,status:!row?'not-configured':!settings.monitoring?'stopped':!settings.autonomous?'paused':usageState.pause?'usage-paused':expired?'recovering':recordedStatus||'ready',summary:reconcileRetained(row?.summary||(!settings.monitoring?'Enable monitoring to establish a current view of the company.':settings.autonomous?'Company monitoring is enabled. The accountant will review the business after its sources are current.':'Company monitoring is enabled. The accountant is paused until you enable autonomous operation.'),business),memory:reconcileRetained(row?.memory,business),currentWork:row?.currentWork||'',lastDecisionAt:iso(row?.lastDecisionAt),nextDecisionAt:iso(row?.nextDecisionAt),specialists:settings.specialists.map(role=>({role,...(row?.specialists?.[role]||{}),status:settings.autonomous?row?.specialists?.[role]?.status||'scheduled':'paused'})),lastError:diagnosticView.blockers[0]?.summary||diagnosticView.blockers[0]?.errorDetail?.message||savedAgentError||lastScanError,errorDetail:diagnosticView.blockers[0]?.errorDetail||savedAgentDetail||null,standingAuthority:row?.grant?{issuedAt:row.grant.issuedAt,authorityHash:row.grant.authorityHash,activityPolicyHash:row.grant.activityPolicyHash||null}:null},
       management:{...managementView(daily,buildList,displayToday),...reviewState},sync:{...sync,nextSyncAt:iso(row?.nextSyncAt)},company:sync.company||{counts:{},totals:{currency:'CAD'},recent:[]},business:{...business,currentStateUpdates:currentStateUpdates(business)},events,decisions,capabilities:businessAgentCapabilities(),
@@ -280,6 +282,8 @@ function createBusinessAgentService(options={}) {
     if(input.command==='run-now'&&input.expectedAgentId!==hash(bound.scope).slice(0,24))fail('The selected company changed. Refresh before requesting a review.');
     if(['enable-monitoring','enable-autonomy'].includes(input.command)&&bound.scope.environment==='production'&&input.confirmProduction!==true)fail('Explicit consent for this Production company is required.',400);
     if(input.command==='enable-monitoring')await store.setup();
+    // Its switches also drive the simulated bank's clock, so they stay as they are.
+    if(!['sync-now','enable-monitoring'].includes(input.command)&&await inCharge(bound.scope))fail('Your new accountant runs this company. Talk to it, pause it or change its settings on the Accountant page.');
     const business=stopping?{scope:bound.scope,authorityHash:null}:await store.business(bound.scope);
     const saved=await store.control(bound,input,async(row,session)=>{
       if(input.command==='enable-autonomy'||input.command==='resume')await checkGrant(bound,business,session);
@@ -300,7 +304,7 @@ function createBusinessAgentService(options={}) {
     const scope=scopeOf(row),ownerId=String(row.ownerId),access=accessFor({actorId:ownerId,ownerId}),user={id:ownerId,actorId:ownerId,role:'supervisor'};
     let pulse=null,heartbeatFailure=null,heartbeatPending=Promise.resolve(),syncer=null,pass=null,usageId=null,transcript=null,recoveryTask=null;
     // Each worker run is one review attempt; its id joins the usage row and the terminal event.
-    const attemptId=randomUUID(),refresh={requests:0,ms:0,ticks:0};
+    const attemptId=randomUUID(),refresh={requests:0,ms:0,ticks:0};let handedOver=false;
     const syncFor=async()=>{
       if(!syncer){const client=await access.resolveClient(scope,{signal:controller.signal});syncer=makeSync({client,scope,Records:store.models.Records,loadState:async()=>row.sync,saveState:async next=>{await update({sync:next});},authorize:async()=>{await guard();},signal:controller.signal,now,intervalMs:row.settings.syncIntervalSeconds*1000});}
       return syncer;
@@ -466,6 +470,7 @@ function createBusinessAgentService(options={}) {
         // Daily books check (no model): moves the open day forward and records one Trial Balance comparison. Never blocks.
         try{await require('./business-daily-check').runDailyCheck({Calendars:store.models.Calendars,Records:store.models.Records,scope,now,resolveClient:target=>access.resolveClient(target,{signal:controller.signal}),recordEvent:check=>store.event(row,'daily-check','Daily books check',check.summary,{day:check.day,agrees:check.agrees,trialBalance:check.trialBalance||null,receivables:check.receivables||null,payables:check.payables||null,error:check.error||null,qboCalls:check.qboCalls},null,'daily-check:'+check.day+':'+check.checkedAt)});}catch{/* Retried on the next wake; nothing waits on it. */}
         if(!row.settings.autonomous)return;
+        if(await inCharge(scope)){handedOver=true;return;}
         // Reviews inspect provisional monitoring; each operation gates writes on its own sources.
         let dueMain=at(row.nextDecisionAt)<=now();const dueSpecialist=row.settings.specialists.find(role=>at(row.specialists?.[role]?.nextDecisionAt)<=now());
         let role=null,decision=null,business=await businessFor(scope),today=await todayFor(scope,row),owned=await ownedFor(scope,row),obligations=await obligationsFor(scope),requests=await requestsFor(scope),daily=await managementFor(row);
@@ -593,7 +598,7 @@ function createBusinessAgentService(options={}) {
       if(recoveryTask){const changed=await recoveryTask;if(changed)try{row=await store.update(row,token,{nextDecisionAt:new Date(Math.min(at(row.nextDecisionAt)||now(),now())),cadence:{...(row.cadence||{}),misses:0,reviewSignature:null,lastSignature:null}});}catch{/* Owner changes win. */}}
       if(pulse)clearInterval(pulse);await heartbeatPending;
       if(transcript)await transcript.flush().catch(()=>{});
-      const dates=[row.nextSyncAt,...(row.settings.autonomous&&row.status!=='usage-paused'?[row.nextDecisionAt,...row.settings.specialists.map(role=>row.specialists?.[role]?.nextDecisionAt)]:[])].filter(Boolean).map(at);
+      const dates=[row.nextSyncAt,...(row.settings.autonomous&&!handedOver&&row.status!=='usage-paused'?[row.nextDecisionAt,...row.settings.specialists.map(role=>row.specialists?.[role]?.nextDecisionAt)]:[])].filter(Boolean).map(at);
       const nextWakeAt=new Date(Math.max(now()+1000,dates.length?Math.min(...dates):now()+30000));
       await store.release(row,token,{nextWakeAt}).catch(()=>{});
     }

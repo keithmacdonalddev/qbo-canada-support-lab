@@ -8,6 +8,7 @@ import Reproduce from './pages/Reproduce'
 import Case from './pages/Case'
 import Company from './pages/Company'
 import Bank from './pages/Bank'
+import Accountant from './pages/Accountant'
 import BusinessWorkspace from './pages/BusinessWorkspace'
 import BookChecks from './pages/BookChecks'
 import Reports from './pages/Reports'
@@ -34,7 +35,8 @@ export default function App() {
         <Route path="/" element={<Navigate to="/company" replace />} />
         <Route path="/reproduce" element={<ProtectedRoute><Reproduce /></ProtectedRoute>} />
         <Route path="/cases/:id" element={<ProtectedRoute><Case /></ProtectedRoute>} />
-        <Route path="/company" element={<ProtectedRoute><BusinessWorkspace /></ProtectedRoute>} />
+        <Route path="/company" element={<ProtectedRoute><Accountant /></ProtectedRoute>} />
+        <Route path="/company/overview" element={<ProtectedRoute><BusinessWorkspace /></ProtectedRoute>} />
         <Route path="/company/bank" element={<ProtectedRoute><Bank /></ProtectedRoute>} />
         <Route path="/company/manage" element={<ProtectedRoute><Company /></ProtectedRoute>} />
         <Route path="/company/accountant/tools" element={<ProtectedRoute><AccountantTools /></ProtectedRoute>} />

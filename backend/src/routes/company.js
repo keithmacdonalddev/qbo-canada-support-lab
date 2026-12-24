@@ -10,6 +10,7 @@ const { redactLogSecrets } = require('../modules/log-diagnostic');
 
 const router = express.Router();
 router.use('/banking-workspace', require('./banking-workspace').createBankingWorkspaceRouter());
+router.use('/accountant', require('./accountant').createAccountantRouter());
 router.use('/business-agent', require('./business-agent').createBusinessAgentRouter());
 router.use('/business-governance', require('./business-governance').createBusinessGovernanceRouter());
 router.use('/business-master-preparation', require('./business-master-preparation').createMasterPreparationRouter());

@@ -20,6 +20,8 @@ async function reviewRunning() {
   require('dotenv').config({ path: path.join(root, '.env'), quiet: true });
   const mongoose = require('mongoose');
   if (mongoose.connection.readyState !== 1) await mongoose.connect(process.env.MONGODB_URI, { serverSelectionTimeoutMS: 5000 });
+  // The accountant's working session (it also picks up again by itself if it is cut off).
+  if (await mongoose.connection.db.collection('accountantagents').findOne({ turn: { $ne: null }, 'lease.expiresAt': { $gte: new Date() } }, { projection: { _id: 1 } })) return true;
   const recent = new Date(Date.now() - 20 * 60000);
   return Boolean(await mongoose.connection.db.collection('businessagentusages').findOne({ outcome: 'running', startedAt: { $gte: recent } }, { projection: { _id: 1 } }));
 }

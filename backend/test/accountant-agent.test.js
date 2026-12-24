@@ -1,0 +1,241 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
+const { PassThrough } = require('node:stream');
+const { createQboBroker } = require('../src/accountant-agent/qbo-broker');
+const { runFor, proveDirect, movesMoney } = require('../src/accountant-agent/bank-link');
+const { startSession, childEnv, classify } = require('../src/accountant-agent/engine-claude');
+const { createBrowser } = require('../src/accountant-agent/browser');
+const { createToolServer } = require('../src/accountant-agent/tool-server');
+const { createAccountantRouter } = require('../src/routes/accountant');
+const { createAccountantService } = require('../src/accountant-agent/service');
+
+const OWNER = 'a'.repeat(24), REALM = '9130357222392856', CONNECTION = 'b'.repeat(24);
+const copy = value => value === undefined ? undefined : structuredClone(value);
+// Enough of a Mongo model to run the real code against memory.
+function memory(rows = []) {
+  const get = (row, path) => path.split('.').reduce((v, k) => v?.[k], row);
+  const matches = (row, filter = {}) => Object.entries(filter).every(([key, want]) => {
+    if (key === '$or') return want.some(f => matches(row, f));
+    const have = get(row, key);
+    if (want instanceof RegExp) return want.test(have || '');
+    if (want && typeof want === 'object' && !(want instanceof Date)) return Object.entries(want).every(([op, v]) => op === '$in' ? v.includes(have) : op === '$ne' ? (have ?? null) !== v : op === '$gte' ? have >= v : op === '$gt' ? have > v : op === '$lt' ? have < v : op === '$lte' ? have <= v : true);
+    return (have ?? null) === (want ?? null);
+  });
+  const put = (row, path, value) => { const keys = path.split('.'), last = keys.pop(); let at = row; for (const k of keys) at = at[k] ||= {}; at[last] = copy(value); };
+  const change = (row, { $set = {}, $inc = {}, $push = {} }) => { for (const [k, v] of Object.entries($set)) put(row, k, v); for (const [k, v] of Object.entries($inc)) put(row, k, (get(row, k) || 0) + v); for (const [k, v] of Object.entries($push)) row[k] = [...(row[k] || []), copy(v)]; return row; };
+  const chain = find => { let sorter = null, size = Infinity; const q = { sort: s => { sorter = s; return q; }, limit: n => { size = n; return q; }, select: () => q, session: () => q, maxTimeMS: () => q, lean: async () => run(), then: (a, b) => run().then(a, b) }; const run = async () => { let list = find(); if (sorter) { const [k, d] = Object.entries(sorter)[0]; list = [...list].sort((x, y) => (x[k] > y[k] ? 1 : x[k] < y[k] ? -1 : 0) * d); } return q.one ? copy(list[0]) ?? null : copy(list.slice(0, size)); }; return q; };
+  const single = find => { const q = chain(find); q.one = true; return q; };
+  return {
+    rows, find: f => chain(() => rows.filter(r => matches(r, f))), findOne: f => single(() => rows.filter(r => matches(r, f))), findById: id => single(() => rows.filter(r => r._id === id)),
+    create: async doc => { if (rows.some(r => r._id === doc._id)) throw Object.assign(new Error('duplicate'), { code: 11000 }); const row = { attempt: 1, sends: 0, history: [], ...copy(doc) }; rows.push(row); return { ...copy(row), toObject: () => copy(row) }; },
+    findOneAndUpdate: (f, u, o = {}) => single(() => { let row = rows.find(r => matches(r, f)); if (!row && o.upsert) { row = { ...copy(f), ...copy(u.$setOnInsert) }; rows.push(row); return [row]; } return row ? [change(row, u)] : []; }),
+    updateOne: async (f, u) => { const row = rows.find(r => matches(r, f)); if (row) change(row, u); }, updateMany: async (f, u) => { rows.filter(r => matches(r, f)).forEach(r => change(r, u)); },
+    countDocuments: async f => rows.filter(r => matches(r, f)).length,
+  };
+}
+function broker({ answers = [], realmId = REALM, records = {}, bank = null, changes = memory() } = {}) {
+  const sent = [];
+  const client = {
+    realmId, apiBase: 'https://quickbooks.api.intuit.com/v3/company/' + realmId, refreshes: 0,
+    async ensureFreshToken(o) { if (o?.force) this.refreshes++; }, _extractIntuitTid: h => h.intuit_tid || '', _meterRequest: () => null,
+    apiCall: async (_m, path) => { const key = path.split('?')[0]; if (!records[key]) throw new Error('Object Not Found'); return records[key]; },
+    oauthClient: { makeApiCall: async request => { sent.push(request); const next = answers.length > 1 ? answers.shift() : answers[0]; const answer = typeof next === 'function' ? next(request) : next; if (answer instanceof Error) throw answer; return { status: 200, headers: { intuit_tid: 'tid-1' }, ...answer }; } },
+  };
+  const api = createQboBroker({ agent: () => ({ environment: 'production', realmId: REALM, ownerId: OWNER }), Changes: changes, Connections: { findOne: () => ({ sort: async () => ({ _id: CONNECTION, userId: OWNER, realmId, status: 'active' }) }) }, environment: () => 'production', createClient: () => client, audit: async () => {}, pause: async () => {}, slot: (_s, work) => work(), bank });
+  return { api, sent, client, changes };
+}
+const invoice = (id = '501') => ({ json: { Invoice: { Id: id, SyncToken: '0', TotalAmt: 20, CustomerRef: { value: '5', name: 'Maple Ltd' } } } });
+const body = { CustomerRef: { value: '5' }, Line: [{ Amount: 20 }] };
+const input = (more = {}) => ({ op: 'create', entity: 'Invoice', body, key: 'service-dec', reason: 'December service', ...more });
+const requestId = request => new URL(request.url).searchParams.get('requestid');
+
+test('a repeated key returns the first record and sends nothing more', async () => {
+  const { api, sent, changes } = broker({ answers: [invoice()] });
+  const first = await api.write(input()), again = await api.write(input());
+  assert.equal(first.status, 'saved'); assert.equal(again.id, '501'); assert.equal(again.repeated, true); assert.equal(sent.length, 1);
+  assert.equal(changes.rows[0].reason, 'December service'); assert.equal(changes.rows[0].intuitTid, 'tid-1');
+  await assert.rejects(api.write(input({ body: { ...body, DocNumber: '9' } })), { code: 'ACCOUNTANT_KEY_USED' });
+});
+test('parallel identical records under different keys save once unless a repeat is intended', async () => {
+  const { api, sent } = broker({ answers: [invoice()] });
+  const results = await Promise.all([api.write(input()), api.write(input({ key: 'service-dec-b' }))]);
+  assert.deepEqual(results.map(r => r.status).sort(), ['refused', 'saved']); assert.equal(sent.length, 1);
+  assert.equal((await api.write(input({ key: 'service-dec-b', allowRepeat: true }))).status, 'saved');
+});
+test('the same key called twice at once sends once', async () => {
+  const { api, sent } = broker({ answers: [invoice()] });
+  const results = await Promise.all([api.write(input()), api.write(input())]);
+  assert.deepEqual(results.map(r => r.id), ['501', '501']); assert.equal(sent.length, 1);
+});
+test('a lost answer repeats the identical bytes and requestid, then stays uncertain without blocking others', async () => {
+  const { api, sent } = broker({ answers: [new Error('timeout'), new Error('timeout'), new Error('timeout'), invoice('777'), invoice('501')] });
+  const lost = await api.write(input());
+  assert.equal(lost.status, 'unknown'); assert.equal(new Set(sent.map(requestId)).size, 1); assert.equal(new Set(sent.map(r => r.body)).size, 1);
+  assert.equal((await api.write(input({ key: 'other', body: { ...body, DocNumber: '2' } }))).id, '777');
+  assert.equal((await api.write(input())).id, '501'); assert.equal(requestId(sent.at(-1)), requestId(sent[0]));
+});
+test('a refusal is reported as not saved, and the corrected record goes out under a new requestid', async () => {
+  const refusal = { status: 400, json: { Fault: { type: 'ValidationFault', Error: [{ code: '6000', Message: 'Business Validation Error', Detail: 'GST/HST rate' }] } } };
+  const { api, sent } = broker({ answers: [refusal, invoice()] });
+  const first = await api.write(input()); assert.equal(first.status, 'refused'); assert.match(first.error, /GST\/HST rate/);
+  assert.equal((await api.write(input({ body: { ...body, DocNumber: '3' } }))).status, 'saved'); assert.notEqual(requestId(sent[0]), requestId(sent[1]));
+});
+test('an expired sign-in or throttling is not mistaken for a refusal', async () => {
+  const { api, client } = broker({ answers: [{ status: 401, json: {} }, { status: 429, json: {} }, invoice()] });
+  assert.equal((await api.write(input())).status, 'saved'); assert.equal(client.refreshes, 1);
+});
+test('a stale answer after a lost one is uncertain, and can be settled from QuickBooks', async () => {
+  const stale = { status: 400, json: { Fault: { Error: [{ code: '5010', Message: 'Stale Object Error' }] } } };
+  const { api } = broker({ answers: [new Error('reset'), stale], records: { 'invoice/501': { Invoice: { Id: '501', SyncToken: '3', DocNumber: 'A1' } } } });
+  const result = await api.write(input({ op: 'update', body: { Id: '501', PrivateNote: 'x' } }));
+  assert.equal(result.status, 'unknown'); assert.equal((await api.settle('service-dec', { id: '501' })).status, 'saved');
+});
+test('no later answer turns a possibly saved change into a refusal', async () => {
+  for (const status of [400, 403]) {
+    const { api } = broker({ answers: [new Error('reset'), { status, json: status === 400 ? { Fault: { Error: [{ code: '6000', Message: 'Other' }] } } : {} }] });
+    assert.equal((await api.write(input())).status, 'unknown');
+  }
+});
+test('an upload without an answer is never sent again', async () => {
+  const changes = memory(), { api } = broker({ changes }); const original = global.fetch; let uploads = 0;
+  global.fetch = async () => { uploads++; throw new Error('reset'); };
+  try { const file = { name: 'a.txt', type: 'text/plain', base64: 'aGk=', key: 'receipt-1', reason: 'Receipt' }; const options = await Promise.resolve(api.attach(file)).catch(e => e); assert.equal(options.status, 'unknown'); assert.equal((await api.attach(file)).status, 'unknown'); assert.ok(uploads <= 1); } finally { global.fetch = original; }
+  await assert.rejects(api.settle('receipt-1'), /what you found/);
+  await assert.rejects(api.write(input({ entity: 'batch', body: { BatchItemRequest: [] } })), /its own change/);
+});
+test('one bank item is booked once', async () => {
+  const { api } = broker({ answers: [invoice()] });
+  await api.write(input({ bankEventId: 'bse1_a' })); await assert.rejects(api.write(input({ key: 'fee-again', body: { ...body, DocNumber: '7' }, bankEventId: 'bse1_a' })), { code: 'ACCOUNTANT_BANK_EVENT' });
+});
+test('an edit keeps the record as it was and fills in its version', async () => {
+  const { api, sent, changes } = broker({ answers: [invoice()], records: { 'invoice/501': { Invoice: { Id: '501', SyncToken: '3' } } } });
+  await api.write(input({ op: 'void', id: '501', body: {} }));
+  assert.equal(changes.rows[0].before.SyncToken, '3'); assert.equal(JSON.parse(sent[0].body).SyncToken, '3'); assert.match(sent[0].url, /operation=void/);
+});
+test('another company is refused before anything is sent', async () => {
+  const { api, sent } = broker({ answers: [invoice()], realmId: '9130357635623236' });
+  await assert.rejects(api.write(input()), { code: 'ACCOUNTANT_COMPANY' }); await assert.rejects(api.get('invoice/1'), { code: 'ACCOUNTANT_COMPANY' });
+  assert.equal(sent.length, 0);
+  await assert.rejects(broker().api.get('https://evil.example/x')); await assert.rejects(broker().api.get('../9130357635623236/invoice/1'));
+});
+test('after a crash an unanswered save is finished with the same request', async () => {
+  const changes = memory(), before = broker({ answers: [invoice()], changes });
+  await before.api.write(input());
+  Object.assign(changes.rows[0], { status: 'sending', qboId: null, record: null });
+  const after = broker({ answers: [invoice()], changes });
+  assert.equal(await after.api.recover(), 1); assert.equal(changes.rows[0].status, 'saved'); assert.equal(requestId(after.sent[0]), requestId(before.sent[0]));
+});
+
+test('a saved payment proves its own bank movement; fees made by the bank are left out', async () => {
+  const change = { _id: 'c'.repeat(64), environment: 'production', realmId: REALM, connectionId: CONNECTION, ownerId: OWNER, status: 'saved', op: 'create', entity: 'payment', qboId: '9', body: '{"TotalAmt":5}', requestId: 'r-1', reason: 'x', record: { Id: '9', TxnDate: '2026-12-23', TotalAmt: 5 } };
+  assert.equal(movesMoney(change), true); assert.equal(movesMoney({ ...change, bankEventId: 'bse1_x' }), false); assert.equal(movesMoney({ ...change, op: 'update' }), false);
+  const run = runFor(change), scope = { environment: 'production', realmId: REALM, connectionId: CONNECTION };
+  const proof = await proveDirect({ scope, run, ref: 'record', Changes: memory([change]) });
+  assert.equal(proof.record.Id, '9'); assert.equal(proof.source.entity, 'Payment');
+  const { signature, receiptId, ...lineage } = proof.source; assert.equal(signature, require('../src/modules/bank-settlement-contract').hash(lineage)); assert.equal(receiptId, change._id);
+  await assert.rejects(proveDirect({ scope, run, ref: 'record', Changes: memory([{ ...change, record: { ...change.record, TotalAmt: 6 } }]) }), /changed/);
+});
+
+function fakeChild() { const child = new EventEmitter(); Object.assign(child, { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), pid: undefined }); child.written = []; child.stdin.on('data', d => child.written.push(...String(d).trim().split('\n').map(JSON.parse))); child.say = e => child.stdout.write(JSON.stringify(e) + '\n'); child.stdin.on('finish', () => child.emit('close', 0)); return child; }
+test('a session ends only after every message was read and answered', async () => {
+  const child = fakeChild(), read = []; let args;
+  const session = startSession({ claude: 'claude', cwd: '.', root: 'C:/Projects/qbo', promptFile: 'p', newSessionId: 's1', model: 'm', effort: 'high', env: {}, handlers: { onDelivered: id => read.push(id) }, spawnProcess: (_f, a) => { args = a; return child; } });
+  session.send('one', 'hello'); child.say({ type: 'user', isReplay: true, uuid: 'one' }); child.say({ type: 'assistant', message: { content: [] } });
+  session.send('two', 'and this'); child.say({ type: 'result', is_error: false, session_id: 's1' });
+  await new Promise(r => setTimeout(r, 600)); assert.equal(child.stdin.writableEnded, false);
+  child.say({ type: 'user', isReplay: true, uuid: 'two' }); child.say({ type: 'result', is_error: false, session_id: 's1' });
+  const result = await session.done; assert.equal(result.ok, true); assert.deepEqual(read, ['one', 'two']);
+  assert.ok(args.includes('--strict-mcp-config')); assert.equal(args[args.indexOf('--setting-sources') + 1], '');
+});
+test('server secrets never reach the session', () => {
+  const env = childEnv({ ACCOUNTANT_KEY: 'k' }, { Path: 'x', MONGODB_URI: 's', JWT_SECRET: 's', ANTHROPIC_API_KEY: 's', QBO_CLIENT_SECRET: 's' });
+  assert.deepEqual(Object.keys(env).filter(k => /MONGO|JWT|ANTHROPIC|QBO/.test(k)), []); assert.equal(env.Path, 'x');
+  assert.equal(classify({ text: 'No conversation found with session ID' }), 'lost-session'); assert.equal(classify({ limit: {} }), 'limit'); assert.equal(classify({ text: 'Please run /login' }), 'signed-out');
+});
+
+test('the browser stays on its own session and company', async () => {
+  let shown = REALM; const ran = [];
+  const browser = createBrowser({ cwd: '.', realmId: REALM, recoverLocks: async () => ({ busy: false }), coordinator: { withSession: async (_c, work) => work({ trackChild() {} }) }, run: async args => { ran.push(args[0]); return args[0] === 'eval' ? { ok: true, text: JSON.stringify({ data: { result: { host: 'qbo.intuit.com', page: { realmId: shown } } } }) } : { ok: true, text: 'done' }; } });
+  await assert.rejects(browser.command(['snapshot'])); await browser.start();
+  assert.equal((await browser.command(['click', '@e1'])).text, 'done');
+  shown = '1'; await assert.rejects(browser.command(['click', '@e1']), /another company/);
+  shown = null; await assert.rejects(browser.command(['click', '@e1']), /which company/); shown = REALM;
+  await assert.rejects(browser.command(['--max-output', '50000', 'cookies', 'get'])); await assert.rejects(browser.command(['cookies', 'get'])); await assert.rejects(browser.command(['open', 'x', '--profile=y']));
+  await browser.stop(); assert.equal(browser.open(), false);
+});
+test('stopping during sign-in gives the shared browser back', async () => {
+  let signedIn, held = false;
+  const browser = createBrowser({ cwd: '.', realmId: REALM, recoverLocks: async () => ({ busy: false }), run: async () => ({ ok: true, text: '' }), coordinator: { withSession: async (_c, work) => { held = true; await new Promise(r => { signedIn = r; }); try { return await work({ trackChild() {} }); } finally { held = false; } } } });
+  const starting = browser.start(); await settle(); await browser.stop(); signedIn();
+  await assert.rejects(starting, /closed before/); await settle(); assert.equal(held, false); assert.equal(browser.open(), false);
+});
+test('the helper port answers only the open session', async () => {
+  const server = createToolServer({ broker: { query: async () => [1] }, browser: {}, bank: () => ({}), bankUser: () => ({}) }), port = await server.start();
+  const ask = key => fetch('http://127.0.0.1:' + port, { method: 'POST', headers: { 'X-Accountant-Key': key }, body: JSON.stringify({ name: 'query', args: ['select'] }) });
+  const { ACCOUNTANT_KEY: key } = server.open();
+  assert.deepEqual((await (await ask(key)).json()).data, [1]); assert.equal((await ask('0'.repeat(64))).status, 403);
+  server.shut(); assert.equal((await ask(key)).status, 403); server.close();
+});
+
+function living({ agent = {}, results = [] } = {}) {
+  const sessions = [], environment = require('../src/config').qbo.environment, id = environment + ':' + REALM;
+  const Agents = memory([{ _id: id, environment, realmId: REALM, connectionId: CONNECTION, ownerId: OWNER, enabled: true, continuing: true, paceMinutes: 30, reservePercent: 80, model: 'm', effort: 'high', instructions: '', seq: 0, sessionId: 's0', next: { at: new Date(Date.now() + 3600000), why: 'later', by: 'pace' }, ...agent }]), Messages = memory();
+  const Connections = { findOne: () => { const q = { sort: () => q, select: () => q, lean: async () => ({ _id: CONNECTION, userId: OWNER, realmId: REALM }) }; return q; } };
+  const service = createAccountantService({ Agents, Messages, Connections, stopLeftover: async () => false, prepareWorkspace: async () => ({ home: '.', promptFile: 'p' }), broker: { counts: async () => ({}), recover: async () => 0, changes: async () => [] }, bankLink: { catchUp: async () => {} }, browser: { stop: async () => {}, open: () => false }, tools: { start: async () => 1, open: () => ({}), shut() {}, close() {} },
+    startSession: options => { let end; const s = { options, sent: [], send: (uuid, text) => { s.sent.push({ uuid, text }); return true; }, interrupt: () => end({ ok: false, stopped: true, sessionId: 's0' }), kill: async () => end({ ok: false, stopped: true }), done: new Promise(r => { end = r; }), end: r => end(r) }; sessions.push(s); if (results.length) queueMicrotask(() => end(results.shift())); return s; } });
+  return { service, sessions, Agents, Messages, user: { id: OWNER, actorId: OWNER } };
+}
+const settle = () => new Promise(r => setTimeout(r, 60));
+const MID = '11111111-1111-4111-8111-111111111111';
+test('a message starts work, a second one joins it, and the next session is scheduled', async () => {
+  const { service, sessions, Agents, Messages, user } = living();
+  await service.tick(); assert.equal(sessions.length, 0);
+  await service.send(user, { id: MID, text: 'Pay the rent' }); await settle();
+  assert.match(sessions[0].sent[0].text, /Pay the rent/); assert.equal(sessions[0].options.sessionId, 's0');
+  sessions[0].options.handlers.onDelivered(MID); await settle(); assert.equal(Messages.rows[0].delivered, true);
+  await service.send(user, { id: MID.replace(/1/g, '2'), text: 'From chequing' }); assert.equal(sessions.length, 1); assert.equal(sessions[0].sent.length, 2);
+  sessions[0].options.handlers.onDelivered(MID.replace(/1/g, '2')); sessions[0].end({ ok: true, sessionId: 's0' }); await settle();
+  assert.equal(sessions.length, 1); assert.ok(new Date(Agents.rows[0].next.at) > Date.now() + 25 * 60000); await service.close();
+});
+test('it carries on by itself when due, but not when paused or when the plan reserve is reached', async () => {
+  const due = { next: { at: new Date(0), why: 'Chase late payers', by: 'accountant' } };
+  const a = living({ agent: due }); await a.service.tick(); await settle(); assert.match(a.sessions[0].sent[0].text, /Chase late payers/); await a.service.close();
+  const b = living({ agent: { ...due, continuing: false } }); await b.service.tick(); assert.equal(b.sessions.length, 0); await b.service.close();
+  const c = living({ agent: { ...due, usage: { windows: { five_hour: { percent: 85, resetsAt: new Date(Date.now() + 3600000) } } } } }); await c.service.tick(); assert.equal(c.sessions.length, 0); await c.service.close();
+});
+test('work cut off by a restart is taken up again, and a plan limit waits for its reset', async () => {
+  const until = new Date(Date.now() + 3600000);
+  const { service, sessions, Agents, Messages } = living({ agent: { turn: { id: 'x', kind: 'owner' } }, results: [{ ok: false, kind: 'limit', resetsAt: until, sessionId: 's0' }] });
+  await service.tick(); await settle(); assert.equal(sessions.length, 1); assert.match(sessions[0].sent[0].text, /cut off/);
+  assert.equal(+Agents.rows[0].limitedUntil, +until); assert.ok(Messages.rows.some(m => m.kind === 'notice')); await service.tick(); assert.equal(sessions.length, 1); await service.close();
+});
+test('stop ends the work; another account cannot use the accountant', async () => {
+  const { service, sessions, Agents, Messages, user } = living({ agent: { next: { at: new Date(0), by: 'pace' } } });
+  await service.tick(); await settle(); await service.stop(user); await settle();
+  assert.equal(sessions.length, 1); assert.equal(Agents.rows[0].next.stopped, true); assert.ok(Messages.rows.some(m => /You stopped this/.test(m.text)));
+  for (const other of [{ id: OWNER, actorId: 'c'.repeat(24), sharedCompany: true }, { id: 'c'.repeat(24) }]) { await assert.rejects(service.send(other, { id: MID, text: 'hi' }), { status: 403 }); await assert.rejects(service.subscribe(other, () => {}), { status: 403 }); await assert.rejects(service.history(other), { status: 403 }); }
+  await service.close(); assert.equal(typeof createAccountantRouter(), 'function');
+});
+test('work now runs even when paused, and saving settings does not start work', async () => {
+  const { service, sessions, Agents, user } = living({ agent: { continuing: false } });
+  await service.configure(user, { enabled: true, instructions: 'Be brief' }); await settle(); assert.equal(sessions.length, 0); assert.ok(new Date(Agents.rows[0].next.at) > Date.now());
+  await service.wake(user); await settle(); assert.equal(sessions.length, 1); await service.close();
+});
+test('its own interrupted work respects a pause; the owner’s does not wait', async () => {
+  const mine = living({ agent: { continuing: false, turn: { id: 'x', kind: 'continue' } } }); await mine.service.tick(); await settle(); assert.equal(mine.sessions.length, 0); await mine.service.close();
+  const theirs = living({ agent: { continuing: false, turn: { id: 'x', kind: 'owner' } } }); await theirs.service.tick(); await settle(); assert.equal(theirs.sessions.length, 1); await theirs.service.close();
+});
+test('stop also drops what was not read yet', async () => {
+  const { service, sessions, Messages, user } = living();
+  await service.send(user, { id: MID, text: 'Do this' }); await settle(); await service.stop(user); await settle(); await settle();
+  assert.equal(sessions.length, 1); assert.equal(Messages.rows[0].cancelled, true); await service.close();
+});
+test('a storage failure while closing a session does not wedge the accountant', async () => {
+  const { service, sessions, Agents, user } = living(), save = Agents.findOneAndUpdate; let broken = false;
+  Agents.findOneAndUpdate = (f, u, o) => { if (broken && u.$set && 'sessionId' in u.$set) { broken = false; throw new Error('storage'); } return save(f, u, o); };
+  await service.send(user, { id: MID, text: 'Do this' }); await settle(); sessions[0].options.handlers.onDelivered(MID); await settle();
+  broken = true; sessions[0].end({ ok: true, sessionId: 's0' }); await settle(); await service.tick(); await settle();
+  assert.equal(sessions.length, 2); await service.close();
+});

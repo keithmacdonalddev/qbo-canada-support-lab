@@ -6,6 +6,8 @@ const { buildGeneralBatch, itemRequest } = require('./general-write-transport');
 const { matchesRequest } = require('./general-write-recovery');
 const crypto = require('node:crypto');
 const KEYS = ['environment','realmId','connectionId'];
+// Records the accountant saved directly; proven from its own change log.
+const DIRECT = 'accountant-direct-v1';
 const isPhysicalCash = a => Boolean(a) && (a.AccountType || a.type) === 'Bank' && ['CashOnHand','Cash on hand'].includes(a.AccountSubType || a.subtype);
 const SUPPORTED = new Set(['Payment','SalesReceipt','Deposit','Invoice','RefundReceipt','Purchase','BillPayment','Transfer','CreditCardPayment','TaxPayment']);
 const clone = value => JSON.parse(JSON.stringify(value));
@@ -24,6 +26,7 @@ function deliveryView(run) {
   return {runId:String(run._id),status:d?.status || 'not-queued',attempts:d?.attempts || 0,lastAttemptAt:d?.lastAttemptAt || null,results:clone(d?.results || [])};
 }
 async function proveSource({models,scope,run,ref,session}) {
+  if(run.contract===DIRECT)return require('../accountant-agent/bank-link').proveDirect({scope,run,ref,session,...(models.Changes?{Changes:models.Changes}:{})});
   const item=run.items[ref],ops=run.plan?.operations?.filter(op=>op.ref===ref) || [];
   check(ops.length===1 && ops[0].op==='create' && item.op==='create' && item.entity===ops[0].entity,'The original instruction plan changed.');
   const batches=run.batches.filter(b=>b.attempt===item.attempt && b.state==='answered' && b.items?.some(s=>s.ref===ref));
@@ -65,7 +68,7 @@ function createBankInstructionService(options={}) {
   async function load(bound,runId,session) {
     check(/^[a-f0-9]{24}$/.test(runId || ''),'Exact original run required.');
     const run=await one(models().GeneralWriteRuns,{_id:runId,...bound.scope},session);
-    check(run && sameScope(run,bound.scope) && String(run.ownerId)===String(bound.ownerId) && run.contract==='general-write-v1','Original owner/company instruction is unavailable.');return run;
+    check(run && sameScope(run,bound.scope) && String(run.ownerId)===String(bound.ownerId) && ['general-write-v1',DIRECT].includes(run.contract),'Original owner/company instruction is unavailable.');return run;
   }
   async function getAccount(scope,accountId,session) {
     if(options.getAccount)return options.getAccount(scope,accountId,session);
@@ -128,7 +131,7 @@ function createBankInstructionService(options={}) {
             eligible.push({leg,eventId,currency,type,amountMinor});
           }
           if(eligible.length===2 && eligible.some(e=>e.covered) && !eligible.every(e=>e.covered)) reason ||= 'Transfer spans frozen and new activity; neither new leg was created.';
-          if(reason || legs.length===2 && eligible.length!==2) {results.push({ref,accountIds:legs.map(l=>l.accountId).filter(Boolean),status:'held',reason:reason || 'Both transfer legs must be eligible; neither leg was created.'});continue;}
+          if(reason || legs.length===2 && eligible.length!==2) {results.push({ref,accountIds:legs.map(l=>l.accountId).filter(Boolean),status:run.contract===DIRECT?'excluded':'held',reason:reason || 'Both transfer legs must be eligible; neither leg was created.'});continue;}
           // Account fences serialize both the economic and original-instruction identities.
           for(const entry of eligible.filter(e=>!e.covered).sort((a,b)=>a.leg.accountId.localeCompare(b.leg.accountId))) await store().fenceAccount(bound.scope,entry.leg.accountId,entry.currency,session);
           const pair=eligible.length===2?C.hash({scope:bound.scope,runId:String(run._id),ref}):null;

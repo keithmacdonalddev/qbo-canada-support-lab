@@ -1,5 +1,7 @@
 # Continuous business operator
 
+> Since 2026-12-23 the accountant is a real Claude Code session: see [accountant-agent.md](accountant-agent.md). The review loop below stands aside while it is on; company sync and the simulated bank clock still run from here.
+
 Owner direction, 2026-10-23. Scope is the discussed product intent, not the remaining end-to-end review list.
 
 ## Required outcome

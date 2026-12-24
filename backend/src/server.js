@@ -49,6 +49,9 @@ async function start() {
     population.startWorker();
     const businessAgent = require('./modules/business-agent-service').getBusinessAgentService();
     businessAgent.start();
+    const accountant = require('./accountant-agent/service').getAccountantService();
+    accountant.start();
+    server.on('close', () => accountant.close());
     server.on('close', () => businessAgent.close());
     server.on('close', () => population.close());
     server.on('close', () => execution.close());

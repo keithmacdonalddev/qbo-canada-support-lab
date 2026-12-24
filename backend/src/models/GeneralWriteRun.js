@@ -8,7 +8,7 @@ const mongoose = require('mongoose');
 const fixed = (type, required = true) => ({ type, required, immutable: true });
 const schema = new mongoose.Schema({
   _id: { type: String, required: true },
-  contract: { ...fixed(String), enum: ['general-write-v1'] },
+  contract: { ...fixed(String), enum: ['general-write-v1', 'accountant-direct-v1'] },
   environment: { ...fixed(String), enum: ['sandbox', 'production'] }, realmId: fixed(String), connectionId: fixed(mongoose.Schema.Types.ObjectId),
   ownerId: fixed(mongoose.Schema.Types.ObjectId), actorId: fixed(mongoose.Schema.Types.ObjectId),
   agentAuthority: { type: mongoose.Schema.Types.Mixed, immutable: true, default: null },
