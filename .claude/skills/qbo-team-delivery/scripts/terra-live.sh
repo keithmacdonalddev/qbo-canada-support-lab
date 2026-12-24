@@ -264,7 +264,7 @@ EOF
 extra=(); [ "$mode" = desktop ] && extra=(-c 'mcp_servers.node_repl.env.SKY_CUA_NATIVE_PIPE="0"')
 start=$(date +%s)
 timeout 1200 "$codex_bin" exec -m gpt-6.1-terra -s danger-full-access -c "model_reasoning_effort=\"$effort\"" \
-  -c 'features.memories=false' -c "terra_live_run=\"$marker\"" "${extra[@]}" \
+  -c 'features.memories=false' -c "shell_environment_policy.set.terra_live_run=\"$marker\"" "${extra[@]}" \
   -C "$(pwd -W 2>/dev/null || pwd)" --json - < "$out/prompt.txt" > "$out/events.jsonl" 2> "$out/stderr.txt" &
 cpid=$!
 # Record this run's process tree every few seconds so leftovers can be found later.
