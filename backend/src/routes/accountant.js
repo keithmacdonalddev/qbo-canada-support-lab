@@ -8,7 +8,7 @@ function createAccountantRouter({ service = () => require('../accountant-agent/s
   const router = express.Router();
   router.use(authenticate, (_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
   const refuse = (res, error) => {
-    const known = /^ACCOUNTANT_/.test(error.code || '') && [400, 403, 404, 409].includes(error.status);
+    const known = /^(ACCOUNTANT_|BANKING_REQUEST$)/.test(error.code || '') && [400, 403, 404, 409].includes(error.status);
     if (!known) console.error('[accountant] request failed:', error.message);
     res.status(known ? error.status : 500).json({ error: known ? error.message : 'The accountant could not be reached. Nothing you saved is lost; try again.', code: known ? error.code : 'ACCOUNTANT_UNAVAILABLE' });
   };
@@ -20,6 +20,15 @@ function createAccountantRouter({ service = () => require('../accountant-agent/s
   router.post('/stop', action(req => service().stop(req.user)));
   router.post('/wake', action(req => service().wake(req.user)));
   router.put('/settings', action(req => service().configure(req.user, req.body || {})));
+  router.get('/bank', action(req => service().bankAccounts(req.user)));
+  router.get('/bank/:id', action(req => service().bankAccount(req.user, req.params.id)));
+  router.get('/bank/:id/lines', action(req => service().bankLines(req.user, req.params.id, req.query)));
+  router.get('/bank/:id/:month/:kind(csv|pdf)', async (req, res) => {
+    try {
+      const file = await service().bankDocument(req.user, req.params.id, req.params.month, req.params.kind);
+      res.set({ 'Content-Type': file.type, 'Content-Disposition': 'attachment; filename="' + file.name + '"', 'X-Content-Type-Options': 'nosniff' }); res.send(file.bytes);
+    } catch (error) { refuse(res, error); }
+  });
   // Live updates. The page reads the current state after connecting, so nothing is missed between the two.
   router.get('/stream', async (req, res) => {
     let unsubscribe = null, beat = null, check = null;

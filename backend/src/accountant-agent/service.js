@@ -61,7 +61,7 @@ function createAccountantService(options = {}) {
   const now = options.now || (() => Date.now()), startSession = (engine, input) => (options.startSession || require('./engine-' + engine).startSession)(input), stopLeftover = options.stopLeftover || require('./engine-claude').stopLeftover;
   const events = new EventEmitter(); events.setMaxListeners(200);
   const token = crypto.randomUUID();
-  let agent = null, leased = false, closed = false, timer = null, ticking = null, session = null, run = null, tools = null, broker = null, browser = null, bankLink = null, bankService = null, lastCatchUp = 0, companyName = 'My Business', writing = Promise.resolve();
+  let agent = null, leased = false, closed = false, timer = null, ticking = null, session = null, run = null, tools = null, broker = null, browser = null, bankLink = null, bankService = null, bankBook = null, lastCatchUp = 0, companyName = 'My Business', writing = Promise.resolve();
 
   const emit = (type, data) => events.emit('event', { type, data });
   const update = async (set, extra = {}) => { agent = await Agents.findOneAndUpdate({ _id: agent._id }, { $set: set, ...extra }, { new: true }).lean(); return agent; };
@@ -112,13 +112,15 @@ function createAccountantService(options = {}) {
     return Boolean(mine);
   }
 
+  const book = () => bankBook ||= require('./bank-book').createBankBook({ scope: () => ({ environment: agent.environment, realmId: agent.realmId }), broker: broker && { get: path => broker.get(path), report: (name, params) => broker.report(name, params) } });
   async function setUp() {
     const describe = () => ({ environment: agent.environment, realmId: agent.realmId, ownerId: agent.ownerId });
     bankLink = options.bankLink || require('./bank-link').createBankLink();
     broker = options.broker || require('./qbo-broker').createQboBroker({ agent: describe, bank: bankLink, bankEvent: async (scope, id) => Boolean(await require('../models/BankingEvent').exists({ environment: scope.environment, realmId: scope.realmId, eventId: { $in: [id, '@origin:' + id] } })), onChange: change => { emit('change', change); void publish(); } });
+    bankBook = null;
     browser = options.browser || require('./browser').createBrowser({ cwd: require('./workspace').defaultHome(), realmId: agent.realmId });
     tools = options.tools || require('./tool-server').createToolServer({
-      broker, browser, bank: () => bankService ||= require('../modules/banking-workspace-service').createBankingWorkspaceService(),
+      broker, browser, bank: () => bankService ||= require('../modules/banking-workspace-service').createBankingWorkspaceService(), book,
       bankUser: () => ({ id: agent.ownerId, actorId: agent.ownerId, role: 'supervisor' }),
       linkedBankEvents: async () => new Map((await require('../models/AccountantChange').find({ environment: agent.environment, realmId: agent.realmId, status: 'saved', bankEventId: { $ne: null } }).lean()).map(row => [row.bankEventId, { qboEntity: row.entity, qboId: row.qboId }])),
       onNext: choice => { if (run) run.next = choice; }, turnId: () => run?.id || null, asOwner: work => runAsActor(agent.ownerId, work),
@@ -433,6 +435,10 @@ function createAccountantService(options = {}) {
     start, close, tick, history, send, stop, configure, wake,
     state: async user => { await forUser(user); return state(); },
     changes: async (user, query) => { await forUser(user); if (!broker) return []; return broker.changes(query); },
+    bankAccounts: async user => { await forUser(user); return book().bankFirst(); },
+    bankAccount: async (user, accountId) => { await forUser(user); return book().months(accountId); },
+    bankLines: async (user, accountId, query) => { await forUser(user); return book().lines(accountId, query); },
+    bankDocument: async (user, accountId, month, kind) => { await forUser(user); return book().document(accountId, month, kind); },
     subscribe: async (user, listener) => { await forUser(user); events.on('event', listener); return () => events.off('event', listener); },
   };
 }

@@ -2,11 +2,37 @@
 
 The company's bank is simulated, with fictional branding and its own balances, pending and posted items, feed files and monthly statements. It is separate from the QuickBooks books: a QuickBooks balance is not a bank balance. Money movements you save are passed to it automatically.
 
+There are two kinds of account at the bank:
+
+- **Bank-first accounts** (below): the bank has the line first, QuickBooks gets it from a feed file. This is how most companies work, and where volume belongs.
+- **Older accounts** (the table after it): the bank follows what was saved in QuickBooks. A few lines a day, plus fees and interest the bank makes.
+
+## Bank-first accounts
+
+You decide what happened in the business; the bank keeps it, makes the files and the statements. A history can be thousands of lines over years.
+
+| Method and arguments | What it does |
+| --- | --- |
+| `('openAccount', { accountId, openedOn: 'YYYY-MM-01', openingMinor })` | Opens a history for a QuickBooks bank or card account that has none yet. Usually a new account you create for it. A card's opening is the amount owed |
+| `('addLines', accountId, [{ ref, date, description, amountMinor, about }])` | Up to 5000 at a time. `description` is the wording a real bank prints (`POS PURCHASE 4417 IRVING OIL HALIFAX`); `about` is what it really was, for you only. Card charges are negative, payments positive. The same `ref` is never added twice |
+| `('removeLines', accountId, [ref])` | Only lines not yet covered by a feed file or statement |
+| `('lines', accountId, { from, to, search, offset, limit })` | Lines with your `about` notes |
+| `('months', accountId)` | Every month: opening, in, out, closing, line count, statement issued, and what QuickBooks showed at the last check |
+| `('feedFile', accountId, { from, to })` | The CSV to upload, saved in `work/`; at most 1000 lines. The same days are never given twice (`again: true` returns the same file) |
+| `('statement', accountId, 'YYYY-MM')` | Issues that month's PDF statement, saved in `work/`. In order, once the month is over |
+| `('checkBooks', accountId)` | Counts, in QuickBooks itself, what arrived and what is reconciled per month. The owner sees this as your progress: run it after each batch |
+
+Once a day is in a file or a statement, the bank's past is fixed: a mistake is corrected by a later line, as at a real bank. Finish a period's lines before making its file.
+
+Records you save through the helper in a bank-first account do not reach the bank by themselves. When a payment should be matched rather than added, save the record in QuickBooks and add the bank line for it, a day or two later as banks do. Transfers and card payments between two bank-first accounts need a line on both sides. Do not move money between a bank-first account and an older account: the older account's bank would not see it. Start and fund bank-first accounts with sales, owner money or a loan that arrives there.
+
+## Older accounts
+
 Call with `qbo.bank(method, ...args)`. Account IDs are the QuickBooks account IDs. Amounts are integer minor units (cents): `...Minor`. Bank inflows are positive, outflows negative; card charges are negative in feeds but raise the amount owed.
 
 | Method and arguments | What you get |
 | --- | --- |
-| `('accounts')` | Every bank account with statement balance, pending items and recent independent activity |
+| `('accounts')` | Bank-first accounts in `bankFirst`, then every older account with statement balance, pending items and recent independent activity |
 | `('accountDetail', accountId, { period: 'YYYY-MM' })` | One statement month: transactions with running balance and QuickBooks refs, outstanding items. Pass `{}` for the latest |
 | `('activity', accountId, { state: 'all'\|'pending'\|'posted', offset, limit, expectedHash })` | Current items, newest first; limit at most 50. For later pages pass the first page's `activityHash` as `expectedHash` |
 | `('currentFeeds', accountId, { mode: 'incremental'\|'cumulative', offset, limit, expectedHash })` | Published CSV feeds; later pages need `expectedHash` = `registryHash` |

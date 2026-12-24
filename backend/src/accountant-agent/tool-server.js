@@ -7,12 +7,16 @@ const { redactLogSecrets } = require('../modules/log-diagnostic');
 const MAX = 40 * 1024 * 1024;
 // Simulated bank methods it may use. Setup and evidence bookkeeping of the old operator are left out.
 const BANK = ['accounts', 'accountDetail', 'activity', 'currentFeeds', 'publishCurrentFeed', 'publishCumulativeFeed', 'monthlyStatements', 'issueMonthlyStatements', 'originPolicy', 'configureOriginPolicy', 'addOriginAdvice', 'list', 'detail'];
+// Accounts whose activity starts at the bank and reaches QuickBooks through feed files.
+const BOOK = ['openAccount', 'addLines', 'removeLines', 'lines', 'months', 'checkBooks'], BOOK_FILES = ['feedFile', 'statement'];
 const BANK_FILES = ['downloadCurrentFeed', 'downloadMonthlyStatement', 'download'];
 const bad = message => Object.assign(new Error(message), { code: 'ACCOUNTANT_REQUEST', status: 400 });
 
-function createToolServer({ broker, browser, bank, bankUser, linkedBankEvents = async () => new Map(), onNext = () => {}, turnId = () => null, asOwner = work => work() }) {
+function createToolServer({ broker, browser, bank, book, bankUser, linkedBankEvents = async () => new Map(), onNext = () => {}, turnId = () => null, asOwner = work => work() }) {
   let key = null, server = null, port = null;
   async function bankCall(method, ...args) {
+    if (BOOK.includes(method)) return book()[method](...args);
+    if (BOOK_FILES.includes(method)) { const file = await book()[method](...args); return { name: file.name, type: file.type, base64: file.bytes.toString('base64') }; }
     if (BANK_FILES.includes(method)) {
       const value = await bank()[method](bankUser(), ...args);
       if (!value?.bytes) throw new Error('That bank file could not be read.');
@@ -20,8 +24,9 @@ function createToolServer({ broker, browser, bank, bankUser, linkedBankEvents = 
       const label = method === 'downloadCurrentFeed' ? 'bank-feed' : 'bank-statement';
       return { name: [label, args[0], value.period, String(value.fileId || args.at(-1)).slice(-12)].filter(Boolean).join('-').replace(/[^\w.-]/g, '_') + '.' + extension, type: { pdf: 'application/pdf', csv: 'text/csv', json: 'application/json' }[extension], base64: Buffer.from(value.bytes).toString('base64') };
     }
-    if (!BANK.includes(method)) throw bad('Bank methods: ' + [...BANK, ...BANK_FILES].join(', ') + '.');
+    if (!BANK.includes(method)) throw bad('Bank methods: ' + [...BOOK, ...BOOK_FILES, ...BANK, ...BANK_FILES].join(', ') + '.');
     const reply = await bank()[method](bankUser(), ...args);
+    if (method === 'accounts') return { bankFirst: await book().bankFirst(), ...reply };
     if (method !== 'originPolicy') return reply;
     // Show which bank-made items (fees, interest) the accountant has already put in the books.
     const linked = await linkedBankEvents();

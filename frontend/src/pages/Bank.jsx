@@ -5,6 +5,7 @@ import Layout from '../components/Layout'
 import { Button } from '../components/ui/button'
 import { useConnection } from '../context/ConnectionContext'
 import { bankingApi, bankingError, bankMoney } from '../api/banking'
+import FeedAccounts, { FeedAccount } from '../components/banking/FeedAccounts'
 import '../styles/bank.css'
 
 function useBankRead(method, scope, accountId, period, refresh) {
@@ -268,12 +269,12 @@ function AccountOverview({ scope, refresh, retry, navigate }) {
 
 export default function Bank() {
   const connection = useConnection(), [params, setParams] = useSearchParams(), [refresh, setRefresh] = useState(0)
-  const id = params.get('account'), period = params.get('period')
+  const id = params.get('account'), feed = params.get('feed'), period = params.get('period')
   const scope = [connection?.status?.realmId, connection?.status?.connectionId, connection?.environment].join(':')
   const retry = () => setRefresh(value => value + 1)
   const navigate = (accountId, month) => setParams({ account: accountId, ...(month ? { period: month } : {}) })
   return <Layout><main className="bank-app"><header className="bank-masthead"><div className="bank-brand"><span className="bank-mark" aria-hidden="true"><Landmark size={22} /></span><div><strong>Maple Harbour Bank</strong><span>Simulated online banking</span></div></div><Button variant="outline" onClick={retry}><RefreshCw size={15} aria-hidden="true" />Refresh</Button></header>
-    <nav className="bank-breadcrumb" aria-label="Bank navigation">{id ? <button type="button" onClick={() => setParams({})}><ArrowLeft size={15} aria-hidden="true" />All accounts</button> : <Link to="/company"><ArrowLeft size={15} aria-hidden="true" />Back to the business</Link>}<span>{connection?.companyName || 'Connected company'}</span></nav>
-    {id ? <AccountDetail key={scope + ':' + id + ':' + (period || '')} id={id} period={period} scope={scope} refresh={refresh} retry={retry} navigate={navigate} /> : <AccountOverview key={scope} scope={scope} refresh={refresh} retry={retry} navigate={navigate} />}
+    <nav className="bank-breadcrumb" aria-label="Bank navigation">{id || feed ? <button type="button" onClick={() => setParams({})}><ArrowLeft size={15} aria-hidden="true" />All accounts</button> : <Link to="/company"><ArrowLeft size={15} aria-hidden="true" />Back to the business</Link>}<span>{connection?.companyName || 'Connected company'}</span></nav>
+    {feed ? <FeedAccount key={scope + ':feed:' + feed} id={feed} month={params.get('month')} refresh={refresh} onMonth={month => setParams({ feed, month })} /> : id ? <AccountDetail key={scope + ':' + id + ':' + (period || '')} id={id} period={period} scope={scope} refresh={refresh} retry={retry} navigate={navigate} /> : <><FeedAccounts key={scope + ':feeds'} refresh={refresh} onOpen={account => setParams({ feed: account })} /><AccountOverview key={scope} scope={scope} refresh={refresh} retry={retry} navigate={navigate} /></>}
   </main></Layout>
 }

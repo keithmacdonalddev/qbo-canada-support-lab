@@ -96,3 +96,16 @@
 .bank-settlement-action p { margin: 0; }
 .bank-settlement-action button { flex-shrink: 0; }
 .bank-posting-date { display: block; margin-top: .45rem; color: var(--bank-muted, #a1a1aa); white-space: nowrap; }
+
+/* Accounts on bank feeds */
+.bank-feed-accounts { margin-bottom: 40px; }
+.bank-feed-progress { display: grid; gap: 7px; font-size: 11px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.bank-feed-bar { position: relative; display: block; height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
+.bank-feed-bar i, .bank-feed-bar b { position: absolute; inset: 0 auto 0 0; }
+.bank-feed-bar i { background: #9dc4bf; }
+.bank-feed-bar b { background: #174e49; }
+.bank-feed-detail { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; margin-top: 22px; align-items: start; }
+.bank-feed-detail .bank-history th, .bank-feed-detail .bank-history td { padding: 10px 12px; }
+.bank-feed-detail .bank-history section td:nth-child(2) { width: auto; }
+.bank-feed-detail > .bank-history:first-child td:nth-child(2) { width: auto; min-width: 0; white-space: nowrap; }
+.bank-text-link { background: none; border: 0; padding: 0; font: inherit; }

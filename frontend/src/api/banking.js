@@ -3,7 +3,13 @@ import client from './client'
 // BF4 v1. Company scope is server-owned; callers never send realm/account overrides.
 const base = '/company/banking-workspace'
 const segment = value => encodeURIComponent(String(value))
+const books = '/company/accountant/bank'
 export const bankingApi = {
+  // Accounts whose activity starts at the bank and reaches QuickBooks through feed files.
+  async feedAccounts() { return (await client.get(books)).data.data },
+  async feedAccount(id) { return (await client.get(books + '/' + segment(id))).data.data },
+  async feedLines(id, params) { return (await client.get(books + '/' + segment(id) + '/lines', { params })).data.data },
+  async feedDocument(id, month, kind) { return (await client.get(books + '/' + segment(id) + '/' + segment(month) + '/' + kind, { responseType: 'blob' })).data },
   async monthlyStatements(accountId,{signal,...params}={}) {return (await client.get(base+'/accounts/'+segment(accountId)+'/statements',{signal,params})).data?.data},
   async issueMonthlyStatements(accountId,statementId) {return (await client.post(base+'/statements/issue',{accountId,...(statementId?{statementId}:{})})).data?.data},
   async monthlyStatementFile(accountId,statementId,file,{signal}={}) {const response=await client.get(base+'/accounts/'+segment(accountId)+'/statements/'+segment(statementId)+'/files/'+segment(file.fileId),{signal,responseType:'blob'}),blob=response.data,digest=await crypto.subtle.digest('SHA-256',await blob.arrayBuffer()),actual=Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,'0')).join('');if(actual!==file.sha256)throw new Error('Retained monthly statement hash changed. Inspect its original publication.');return blob},

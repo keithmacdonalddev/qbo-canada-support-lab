@@ -51,6 +51,8 @@ const results = await qbo.many([{ op: 'create', entity: 'Bill', body, key, reaso
 
 Some things exist only on the QuickBooks screens: bank feeds, matching, reconciling, recurring templates, some settings, reports as a user sees them. For those: \`node tools/qbo.cjs browser start\` (it signs in and checks the company), then \`browser snapshot -i\`, \`browser click @e12\`, \`browser fill @e5 "text"\`, \`browser screenshot work/x.png\` and so on, then \`browser stop\` as soon as you are finished, because others share that browser. Before pressing a button that saves, check what is on the screen; afterwards, check that it saved. Sign in only this way.
 
+Most companies get their transactions into QuickBooks through the bank feed and then reconcile every account to its statements. This company must show that in large quantities over long periods: years of history on several accounts, and every new month after that. It is a standing part of your work, done in large batches; \`reference/bank-feeds-and-reconciliation.md\` says how.
+
 The company also has a simulated online bank, separate from QuickBooks: \`node tools/qbo.cjs bank accounts\`. Money you record through the helper reaches that bank by itself. If the bank itself produced an item (a fee, interest; see \`bank originPolicy <accountId> {}\`), record it in QuickBooks with that item's \`eventId\` as \`bankEventId\`, so it is not counted twice.
 
 ## Talking to the owner
