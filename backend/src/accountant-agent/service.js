@@ -49,10 +49,10 @@ function describeStep(name, input = {}) {
 }
 // Codex gives no description with a command, so say what it does where that is clear.
 function describeCommand(raw = '') {
-  const command = String(raw).replace(/^\s*"?[^"\s]*(?:[\\/][^"]*)?(?:pwsh|powershell|bash|cmd)(?:\.exe)?"?\s+(?:-\w+\s+)*?(?:-Command|-c|-lc|\/c)\s+/i, '').replace(/^(['"])([\s\S]*)\1$/, '$2').trim();
+  const command = String(raw).replace(/^\s*"?[^"\s]*(?:[\\/][^"]*)?(?:pwsh|powershell|bash|cmd)(?:\.exe)?"?\s+(?:-\w+\s+)*?(?:-Command|-c|-lc|\/c)\s+/i, '').replace(/^(['"])([\s\S]*)\1$/, '$2').replace(/\\"/g, '"').trim();
   const helper = /qbo\.cjs\s+([a-z]+)/i.exec(command)?.[1]?.toLowerCase(), script = /\bnode\s+(?:\.?[\\/])?(work[\\/][\w.\\/-]+)/i.exec(command)?.[1]?.replace(/\\/g, '/');
   const known = { query: 'Read QuickBooks', get: 'Read QuickBooks', report: 'Ran a QuickBooks report', create: 'Saved a record in QuickBooks', update: 'Changed a record in QuickBooks', void: 'Voided a record in QuickBooks', remove: 'Deleted a record in QuickBooks', many: 'Saved records in QuickBooks', attach: 'Attached a file in QuickBooks', changes: 'Checked its saved changes', settle: 'Settled an uncertain save', bank: 'Used the online bank', browser: 'Used the QuickBooks browser', next: 'Planned what to do next', help: 'Read its helper’s guide' };
-  return { label: known[helper] || (script ? 'Ran ' + script : /\b(cat|type|Get-Content|gc|sed|rg)\b.*\bnotes\b/i.test(command) ? 'Read its notes' : /\b(cat|type|Get-Content|gc|sed|rg)\b.*\breference\b/i.test(command) ? 'Read its reference notes' : command.split('\n')[0].slice(0, 120)), detail: command };
+  return { label: known[helper] || (script ? 'Ran ' + script : /\b(cat|type|Get-Content|gc|sed|rg)\b.*\bnotes\b/i.test(command) ? 'Read its notes' : /\b(cat|type|Get-Content|gc|sed|rg)\b.*\breference\b/i.test(command) ? 'Read its reference notes' : /\bnode\b.*\s(-e|-p|-)(\s|$)|^@['"]/.test(command) ? 'Worked with its saved data' : command.split('\n')[0].slice(0, 120)), detail: command };
 }
 const resultText = content => typeof content === 'string' ? content : Array.isArray(content) ? content.map(part => part.type === 'text' ? part.text : '[' + part.type + ']').join('\n') : '';
 
