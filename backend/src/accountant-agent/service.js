@@ -8,7 +8,10 @@ const { redactLogSecrets } = require('../modules/log-diagnostic');
 const { runAsActor } = require('../modules/actor-context');
 
 const ROOT = path.resolve(__dirname, '../../..');
-const MODELS = ['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-fable-5-2'];
+const MODELS = ['gpt-6.3-astra', 'claude-opus-5-6', 'claude-sonnet-5-6', 'claude-fable-5-2'];
+const NAMES = { 'gpt-6.3-astra': 'Astra 6.3', 'claude-opus-5-6': 'Opus 5.6', 'claude-sonnet-5-6': 'Sonnet 5.6', 'claude-fable-5-2': 'Fable 5.2' };
+const engineOf = model => /^gpt-/.test(model) ? 'codex' : 'claude';
+const PROGRAMS = { codex: { name: 'Codex', plan: 'ChatGPT', signIn: 'codex login', credits: true }, claude: { name: 'Claude', plan: 'Claude', signIn: 'claude' } };
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const LEASE_MS = 60000, MINUTE = 60000, STEP_TEXT = 6000, STEP_DAYS = 30;
 const LONGEST_REST = 120 * MINUTE; // the business runs around the clock
@@ -16,11 +19,11 @@ const BACKOFF = [1, 5, 15, 60];
 // Work it started by itself: pausing and the plan reserve apply to it, never to what the owner asked for.
 const SELF = ['continue', 'resume'];
 const PROBLEMS = {
-  'missing': 'Claude Code is not installed for this Windows account, so the accountant cannot start.',
-  'signed-out': 'Claude is signed out on this computer. Open a terminal, run "claude", and sign in; the accountant then continues by itself.',
-  'busy': 'Claude is not reachable right now. Trying again shortly.',
-  'silent': 'The accountant stopped responding and was restarted.',
-  'failed': 'The accountant’s last working session ended unexpectedly.',
+  'missing': p => p.name + ' is not installed for this Windows account.',
+  'signed-out': p => p.name + ' is signed out on this computer. To fix it, open a terminal, run "' + p.signIn + '" and sign in.',
+  'busy': p => p.name + ' is not reachable right now.',
+  'silent': p => p.name + ' stopped responding.',
+  'failed': p => 'The last working session with ' + p.name + ' ended unexpectedly.',
 };
 const fail = (message, status = 400, code = 'ACCOUNTANT_REQUEST') => Object.assign(new Error(message), { status, code });
 const clip = (text, size = STEP_TEXT) => { const value = redactLogSecrets(text); return value.length > size ? value.slice(0, size) + '\n… (' + (value.length - size) + ' more characters)' : value; };
@@ -32,6 +35,8 @@ function describeStep(name, input = {}) {
   const file = value => String(value || '').replace(/\\/g, '/').split('/accountant/').pop();
   switch (name) {
     case 'Bash': case 'PowerShell': return { label: input.description || String(input.command || '').split('\n')[0].slice(0, 120), detail: input.command };
+    case 'Shell': return describeCommand(input.command);
+    case 'Files': return { label: 'Wrote ' + ((input.changes || []).map(c => file(c.path)).join(', ') || 'a file'), detail: (input.changes || []).map(c => file(c.path) + '\n' + (c.diff || '')).join('\n\n') };
     case 'Read': return { label: 'Read ' + file(input.file_path), detail: '' };
     case 'Write': return { label: 'Wrote ' + file(input.file_path), detail: input.content };
     case 'Edit': return { label: 'Edited ' + file(input.file_path), detail: input.new_string };
@@ -42,11 +47,18 @@ function describeStep(name, input = {}) {
     default: return { label: name, detail: JSON.stringify(input) };
   }
 }
+// Codex gives no description with a command, so say what it does where that is clear.
+function describeCommand(raw = '') {
+  const command = String(raw).replace(/^\s*"?[^"\s]*(?:[\\/][^"]*)?(?:pwsh|powershell|bash|cmd)(?:\.exe)?"?\s+(?:-\w+\s+)*?(?:-Command|-c|-lc|\/c)\s+/i, '').replace(/^(['"])([\s\S]*)\1$/, '$2').trim();
+  const helper = /qbo\.cjs\s+([a-z]+)/i.exec(command)?.[1]?.toLowerCase(), script = /\bnode\s+(?:\.?[\\/])?(work[\\/][\w.\\/-]+)/i.exec(command)?.[1]?.replace(/\\/g, '/');
+  const known = { query: 'Read QuickBooks', get: 'Read QuickBooks', report: 'Ran a QuickBooks report', create: 'Saved a record in QuickBooks', update: 'Changed a record in QuickBooks', void: 'Voided a record in QuickBooks', remove: 'Deleted a record in QuickBooks', many: 'Saved records in QuickBooks', attach: 'Attached a file in QuickBooks', changes: 'Checked its saved changes', settle: 'Settled an uncertain save', bank: 'Used the online bank', browser: 'Used the QuickBooks browser', next: 'Planned what to do next', help: 'Read its helper’s guide' };
+  return { label: known[helper] || (script ? 'Ran ' + script : /\b(cat|type|Get-Content|gc|sed|rg)\b.*\bnotes\b/i.test(command) ? 'Read its notes' : /\b(cat|type|Get-Content|gc|sed|rg)\b.*\breference\b/i.test(command) ? 'Read its reference notes' : command.split('\n')[0].slice(0, 120)), detail: command };
+}
 const resultText = content => typeof content === 'string' ? content : Array.isArray(content) ? content.map(part => part.type === 'text' ? part.text : '[' + part.type + ']').join('\n') : '';
 
 function createAccountantService(options = {}) {
   const Agents = options.Agents || require('../models/AccountantAgent'), Messages = options.Messages || require('../models/AccountantMessage');
-  const now = options.now || (() => Date.now()), startSession = options.startSession || require('./engine-claude').startSession, stopLeftover = options.stopLeftover || require('./engine-claude').stopLeftover;
+  const now = options.now || (() => Date.now()), startSession = (engine, input) => (options.startSession || require('./engine-' + engine).startSession)(input), stopLeftover = options.stopLeftover || require('./engine-claude').stopLeftover;
   const events = new EventEmitter(); events.setMaxListeners(200);
   const token = crypto.randomUUID();
   let agent = null, leased = false, closed = false, timer = null, ticking = null, session = null, run = null, tools = null, broker = null, browser = null, bankLink = null, bankService = null, lastCatchUp = 0, companyName = 'My Business', writing = Promise.resolve();
@@ -128,11 +140,17 @@ function createAccountantService(options = {}) {
   const cutOff = (kind, why) => ({ at: new Date(now()), why, by: SELF.includes(kind) ? 'resume' : 'restart' });
 
   // ---- deciding what to do now ----
-  function planHold() {
-    const usage = agent.usage; if (!usage) return null;
-    const full = Object.values(usage.windows || {}).filter(w => w.percent >= agent.reservePercent && w.resetsAt && new Date(w.resetsAt).getTime() > now());
-    return full.length ? new Date(Math.max(...full.map(w => new Date(w.resetsAt).getTime()))) : null;
-  }
+  const later = at => at && new Date(at).getTime() > now() ? new Date(at) : null;
+  const latest = dates => dates.length ? new Date(Math.max(...dates.map(Number))) : null, soonest = dates => dates.length ? new Date(Math.min(...dates.map(Number))) : null;
+  const known = engine => agent.engines?.[engine] || {};
+  const fullUntil = (engine, percent) => latest(Object.values(known(engine).usage?.windows || {}).filter(w => w.percent >= percent && later(w.resetsAt)).map(w => new Date(w.resetsAt)));
+  // Not usable at all: failed lately, or the plan is used up. The ChatGPT plan carries on with its extra credits
+  // (owner decision, 2026-12-23), so only Codex itself says when that is over, and it has no reserve.
+  const downUntil = engine => latest([later(known(engine).until), PROGRAMS[engine].credits ? null : fullUntil(engine, 100)].filter(Boolean));
+  const planHold = engine => PROGRAMS[engine].credits ? null : fullUntil(engine, agent.reservePercent);
+  const choices = () => [{ model: agent.model, effort: agent.effort }, ...(agent.backupModel && engineOf(agent.backupModel) !== engineOf(agent.model) ? [{ model: agent.backupModel, effort: agent.backupEffort || 'high', backup: true }] : [])].map(c => ({ ...c, engine: engineOf(c.model) }));
+  // The first choice, or the backup while the first cannot work. Its own work also leaves the owner's reserve alone.
+  const choose = (own = false) => choices().find(c => !downUntil(c.engine) && !(own && planHold(c.engine))) || null;
   async function tick() {
     if (closed || ticking) return ticking;
     ticking = (async () => {
@@ -145,14 +163,13 @@ function createAccountantService(options = {}) {
       await takeUpAgain('Finish what was interrupted');
       if (!agent.enabled) return;
       const clockNow = now();
-      if (agent.limitedUntil && new Date(agent.limitedUntil).getTime() > clockNow) return;
-      if (agent.problem?.retryAt && new Date(agent.problem.retryAt).getTime() > clockNow) return;
+      if (!choose()) return;
       const waiting = await unread();
       const due = agent.next?.at && new Date(agent.next.at).getTime() <= clockNow, by = agent.next?.by;
       if (waiting.length) return begin('owner', waiting);
       if (due && by === 'restart') return begin('restart', []);
       if (due && by === 'owner') return begin('asked', []);
-      if (due && agent.continuing && !planHold()) return begin(by === 'resume' ? 'resume' : 'continue', []);
+      if (due && agent.continuing && choose(true)) return begin(by === 'resume' ? 'resume' : 'continue', []);
     })().catch(error => console.error('[accountant]', error.message)).finally(() => { ticking = null; });
     return ticking;
   }
@@ -169,31 +186,44 @@ function createAccountantService(options = {}) {
     if (kind === 'restart' || kind === 'resume') return '[' + clock(now()) + '] Your last working session was cut off before you finished. Check where you were (your notes, and `node tools/qbo.cjs changes`), then finish it. Anything already saved is safe: the same key returns the first result.';
     return '[' + clock(now()) + '] ' + (kind === 'asked' ? 'The owner pressed "Work now": carry on running the business.' : 'No new message from the owner. Carry on running the business.') + why + (agent.next?.stopped ? ' The owner stopped your last piece of work, so do not take that one up again unless they ask.' : '');
   }
-  async function recap() {
+  async function recap(first) {
     const rows = await Messages.find({ agentId: agent._id, kind: { $in: ['owner', 'accountant'] }, delivered: { $ne: false } }).sort({ seq: -1 }).limit(24).lean();
     if (!rows.length) return '';
-    return 'Your earlier session is no longer available. Your notes and saved changes are. The end of the conversation, for context:\n\n' + rows.reverse().map(r => (r.kind === 'owner' ? 'Owner: ' : 'You: ') + r.text.slice(0, 1200)).join('\n\n') + '\n\n---\n\n';
+    // The owner's latest words in full: the one taking over may have to finish them.
+    let room = 60000;
+    const said = r => { if (r.kind === 'owner' && r.text.length <= room) { room -= r.text.length; return r.text; } return r.text.length > 1200 ? r.text.slice(0, 1200) + ' […shortened]' : r.text; };
+    return first + ' Your notes and saved changes are up to date. The end of the conversation, for context:\n\n' + rows.map(r => (r.kind === 'owner' ? 'Owner: ' : 'You: ') + said(r)).reverse().join('\n\n') + '\n\n---\n\n';
   }
 
   async function begin(kind, waiting) {
     const id = crypto.randomUUID();
-    run = { id, kind, startedAt: now(), next: null, live: '', steps: new Map(), wrapUp: null, session: null, uuid: null, sent: new Set() };
+    run = { id, kind, startedAt: now(), next: null, live: '', steps: new Map(), wrapUp: null, session: null, uuid: null, sent: new Set(), choice: choose(SELF.includes(kind)) || choices()[0] };
+    const { engine, model, effort } = run.choice, sessionId = known(engine).sessionId || null, standing = agent.instructions || '';
+    Object.assign(run, { before: agent.next, resumed: Boolean(sessionId), begun: false });
     try {
-      const handover = agent.sessionId ? null : await previousNote();
+      const handover = agent.lastEngine ? null : await previousNote();
       const { home, promptFile } = await (options.prepareWorkspace || require('./workspace').prepareWorkspace)({ instructions: require('./instructions').buildInstructions({ companyName, root: ROOT, standing: agent.instructions }), handover });
-      const fresh = agent.sessionId ? null : crypto.randomUUID(), intro = fresh ? await recap() : '';
+      const fresh = sessionId ? null : crypto.randomUUID();
+      let intro = agent.lastEngine && agent.lastEngine !== engine ? await recap('Another model did your work since your last session, with the same notes and tools.') : fresh ? await recap('Your earlier session is no longer available.') : '';
       const why = agent.next?.why || '';
       const opening = wakeText(kind);
-      await update({ turn: { id, kind: run.kind, startedAt: new Date(now()) }, problem: agent.problem ? { ...agent.problem, retryAt: null } : null, limitedUntil: null, next: null });
-      if (run.stopped || closed) return await finish(id, { ok: false, stopped: true, sessionId: agent.sessionId });
+      if (sessionId && (known(engine).standing ?? standing) !== standing) intro += 'The owner changed their standing instructions. They are now:\n\n' + (standing || '(none)') + '\n\n---\n\n';
+      if (kind === 'owner' && ['restart', 'resume'].includes(agent.next?.by)) intro += wakeText('restart') + ' The owner has also written:\n\n';
+      else if (kind === 'owner' && agent.next?.stopped) intro += '(The owner stopped your last piece of work. Take it up again only if they ask.)\n\n';
+      await update({ turn: { id, kind: run.kind, startedAt: new Date(now()) }, next: null });
+      if (run.stopped || closed) return await finish(id, { ok: false, stopped: true, sessionId });
       const env = tools.open();
-      session = startSession({
-        cwd: home, root: ROOT, promptFile, sessionId: agent.sessionId, newSessionId: fresh, model: agent.model, effort: agent.effort, env,
+      session = startSession(engine, {
+        cwd: home, root: ROOT, promptFile, sessionId, newSessionId: fresh, model, effort, env,
         handlers: {
           onStart: child => { if (run?.id === id) void Agents.updateOne({ _id: agent._id }, { $set: { child } }).catch(() => {}); },
-          onDelivered: uuid => { if (uuid === run?.uuid) return; void inOrder(async () => { const row = await Messages.findOneAndUpdate({ _id: uuid, agentId: agent._id }, { $set: { delivered: true, turnId: id } }, { new: true }).lean(); if (row) emit('message', view(row)); }).catch(() => {}); },
+          onDelivered: uuid => {
+            // It has read the opening, so it is now the one that knows where things stand.
+            if (run?.id === id && !run.begun) { run.begun = true; const mine = 'engines.' + engine + '.'; void update({ lastEngine: engine, [mine + 'sessionId']: run.sessionId || sessionId || fresh, [mine + 'standing']: standing }).catch(() => {}); }
+            if (uuid === run?.uuid) return; void inOrder(async () => { const row = await Messages.findOneAndUpdate({ _id: uuid, agentId: agent._id }, { $set: { delivered: true, turnId: id } }, { new: true }).lean(); if (row) emit('message', view(row)); }).catch(() => {}); },
           onDelta: text => { if (run?.id !== id) return; run.live = (run.live + text).slice(-20000); emit('live', { text }); },
-          onUsage: info => void noteUsage(info).catch(() => {}),
+          onSession: value => { if (run?.id === id) run.sessionId = value; },
+          onUsage: info => void noteUsage(engine, info).catch(() => {}),
           onEvent: event => handle(id, event),
         },
       });
@@ -213,7 +243,7 @@ function createAccountantService(options = {}) {
       console.error('[accountant] could not start:', error.message);
       const active = run?.id === id ? run.session : null;
       if (active) { await active.kill(); return; } // its end is handled like any other
-      await finish(id, { ok: false, kind: 'failed', text: error.message, sessionId: agent.sessionId });
+      await finish(id, { ok: false, kind: 'failed', text: error.message, sessionId });
     }
   }
   async function previousNote() {
@@ -238,17 +268,18 @@ function createAccountantService(options = {}) {
     }
   }
 
-  async function noteUsage(info) {
+  async function noteUsage(engine, info) {
     const windows = {};
     for (const [name, value] of Object.entries(info.unifiedWindows || {})) if (Number.isFinite(value?.utilization)) windows[name] = { percent: Math.round(value.utilization * 100), resetsAt: value.resetsAt ? new Date(value.resetsAt * 1000) : null };
     if (!Object.keys(windows).length) return;
-    await update({ usage: { at: new Date(now()), windows } });
+    await update({ ['engines.' + engine + '.usage']: { at: new Date(now()), windows: { ...known(engine).usage?.windows, ...windows } } });
     // Self-started work stops short of the owner's own allowance; the owner's requests are never cut.
-    const current = run;
-    if (current && SELF.includes(current.kind) && !current.wrapUp && planHold()) {
+    const current = run?.choice.engine === engine && !run.finishing ? run : null;
+    if (current && !current.stopped && !current.planFull && !PROGRAMS[engine].credits && fullUntil(engine, 100)) { current.planFull = fullUntil(engine, 100); current.session?.interrupt(); }
+    else if (current && SELF.includes(current.kind) && !current.wrapUp && planHold(engine)) {
       current.uuid = crypto.randomUUID();
       current.wrapUp = setTimeout(() => { if (run === current && SELF.includes(current.kind)) current.session?.interrupt(); }, 5 * MINUTE);
-      current.session?.send(current.uuid, 'The owner keeps the rest of the Claude plan for themselves, and it is nearly reached. Finish the step you are on, update your notes and stop within a few minutes. You will carry on when the plan renews.');
+      current.session?.send(current.uuid, 'The owner keeps the rest of the ' + PROGRAMS[engine].plan + ' plan for themselves, and it is nearly reached. Finish the step you are on, update your notes and stop within a few minutes. You will carry on when the plan renews.');
     }
     await publish();
   }
@@ -270,26 +301,27 @@ function createAccountantService(options = {}) {
     for (const open of ended.steps.values()) { const row = await open.row.catch(() => null); if (row) { const step = { ...open.step, running: false, ok: false, result: ended.stopped ? 'Stopped.' : 'Interrupted.', ms: now() - open.at }; await Messages.updateOne({ _id: row._id }, { $set: { step } }); emit('message', view({ ...row, step })); } }
     const set = { turn: null, child: null };
     if (closed) return; // keeps the saved turn, so the next start carries on
+    const { engine, model } = ended.choice, mine = 'engines.' + engine + '.';
+    if (ended.planFull && !ended.stopped) result = { ...result, ok: false, stopped: false, kind: 'limit', resetsAt: ended.planFull };
     const pace = agent.paceMinutes * MINUTE, plan = ended.next, continueAt = now() + (plan ? Math.min(plan.minutes * MINUTE, Math.max(pace, LONGEST_REST)) : pace);
     if (result.ok || result.stopped || ended.stopped) {
-      Object.assign(set, { sessionId: result.sessionId || agent.sessionId, problem: null, next: ended.stopped ? { at: new Date(now() + pace), why: 'Choose other work after you stopped the last piece', by: 'app', stopped: true } : { at: new Date(continueAt), why: plan?.why || '', by: plan ? 'accountant' : 'pace' } });
+      Object.assign(set, { [mine + 'sessionId']: result.sessionId || known(engine).sessionId || null, [mine + 'failures']: 0, [mine + 'until']: null, [mine + 'why']: null, next: ended.stopped ? { at: new Date(now() + pace), why: 'Choose other work after you stopped the last piece', by: 'app', stopped: true } : { at: new Date(continueAt), why: plan?.why || '', by: plan ? 'accountant' : 'pace' } });
       if (ended.stopped) await insert('notice', 'You stopped this. Anything already saved in QuickBooks stays saved.');
     } else {
       // Whatever cut the work off, it is taken up again.
-      const again = cutOff(ended.kind, 'Finish what was interrupted');
-      if (result.sessionId && result.kind !== 'lost-session') set.sessionId = result.sessionId;
-      set.next = again;
-      if (result.kind === 'limit') {
-        const until = result.resetsAt && new Date(result.resetsAt).getTime() > now() ? new Date(result.resetsAt) : new Date(now() + 30 * MINUTE);
-        Object.assign(set, { limitedUntil: until, problem: null });
-        await insert('notice', 'The Claude plan limit is used up. I will carry on by myself at ' + clock(until) + '.');
-      } else if (result.kind === 'lost-session') { set.sessionId = null; set.problem = null; }
-      else {
-        const failures = (agent.problem?.failures || 0) + 1, minutes = result.kind === 'signed-out' ? 5 : BACKOFF[Math.min(failures, BACKOFF.length) - 1];
-        const message = PROBLEMS[result.kind] || PROBLEMS.failed;
-        set.problem = { code: result.kind, message, detail: clip(result.text || '', 600), failures, at: new Date(now()), retryAt: new Date(now() + minutes * MINUTE) };
-        if (failures === 1 || agent.problem?.code !== result.kind) await insert('notice', message);
-        console.error('[accountant] session ended:', result.kind, clip(result.text || '', 300));
+      // One that never got going leaves the plan as it was.
+      set.next = ended.begun ? cutOff(ended.kind, 'Finish what was interrupted') : ended.before || { at: new Date(now() + pace), why: '', by: 'pace' };
+      const lost = result.kind === 'lost-session';
+      set[mine + 'sessionId'] = lost ? null : ended.begun && result.sessionId || known(engine).sessionId || null;
+      if (lost && !ended.resumed) result = { ...result, kind: 'failed' };
+      if (result.kind !== 'lost-session') {
+        const failures = (known(engine).failures || 0) + 1, limit = result.kind === 'limit';
+        const until = limit && later(result.resetsAt) || new Date(now() + (limit ? 30 : result.kind === 'signed-out' ? 5 : BACKOFF[Math.min(failures, BACKOFF.length) - 1]) * MINUTE);
+        const message = limit ? 'The ' + PROGRAMS[engine].plan + ' plan is used up until ' + clock(until) + '.' : (PROBLEMS[result.kind] || PROBLEMS.failed)(PROGRAMS[engine]);
+        const other = choices().find(c => c.engine !== engine && !downUntil(c.engine) && !(SELF.includes(ended.kind) && planHold(c.engine)));
+        Object.assign(set, { [mine + 'failures']: limit ? 0 : failures, [mine + 'until']: until, [mine + 'why']: { code: result.kind, message } });
+        if (limit || failures === 1 || known(engine).why?.code !== result.kind) await insert('notice', message + (other ? ' ' + NAMES[other.model] + ' is taking over.' : ' The work carries on by itself as soon as it can.'));
+        if (!limit) console.error('[accountant] session ended:', model, result.kind, clip(result.text || '', 300));
       }
     }
     await update(set); emit('live', { clear: true });
@@ -298,13 +330,17 @@ function createAccountantService(options = {}) {
   // ---- what the page shows ----
   async function state() {
     if (!agent) return { status: 'off', headline: 'Connect a QuickBooks company to start the accountant.' };
-    const hold = planHold(), limited = agent.limitedUntil && new Date(agent.limitedUntil).getTime() > now() ? agent.limitedUntil : null;
-    const status = !agent.enabled ? 'off' : run ? 'working' : agent.problem?.retryAt ? 'attention' : limited ? 'limited' : !agent.continuing ? 'paused' : hold ? 'reserve' : 'waiting';
+    const all = choices(), usable = choose(), own = choose(true), back = usable ? null : soonest(all.map(c => downUntil(c.engine)).filter(Boolean));
+    const trouble = usable ? null : all.map(c => known(c.engine)).find(e => later(e.until) && e.why && e.why.code !== 'limit');
+    const status = !agent.enabled ? 'off' : run ? 'working' : trouble ? 'attention' : !usable ? 'limited' : !agent.continuing ? 'paused' : !own ? 'reserve' : 'waiting';
+    const hold = own ? null : soonest(all.map(c => latest([downUntil(c.engine), planHold(c.engine)].filter(Boolean))).filter(Boolean));
     const counts = broker ? await broker.counts().catch(() => null) : null;
     return {
-      company: companyName, status, enabled: agent.enabled, continuing: agent.continuing, paceMinutes: agent.paceMinutes, reservePercent: agent.reservePercent, model: agent.model, effort: agent.effort, instructions: agent.instructions,
+      company: companyName, status, enabled: agent.enabled, continuing: agent.continuing, paceMinutes: agent.paceMinutes, reservePercent: agent.reservePercent, model: agent.model, effort: agent.effort, backupModel: agent.backupModel || '', backupEffort: agent.backupEffort, instructions: agent.instructions,
+      worker: run ? { name: NAMES[run.choice.model] || run.choice.model, backup: Boolean(run.choice.backup) } : null,
       models: MODELS, efforts: EFFORTS, turn: run ? { id: run.id, kind: run.kind, startedAt: new Date(run.startedAt), stopping: Boolean(run.stopped) } : null, live: run?.live || '',
-      next: agent.next, limitedUntil: limited, holdUntil: hold, usage: agent.usage, problem: agent.problem?.retryAt ? { code: agent.problem.code, message: agent.problem.message, retryAt: agent.problem.retryAt } : null, counts, browser: Boolean(browser?.open?.()),
+      next: agent.next, limitedUntil: back, holdUntil: hold, problem: trouble ? { ...trouble.why, retryAt: back } : null,
+      plans: [...new Set(all.map(c => c.engine))].map(e => ({ name: PROGRAMS[e].plan, credits: Boolean(PROGRAMS[e].credits), usage: known(e).usage || null })), counts, browser: Boolean(browser?.open?.()),
     };
   }
   let publishing = null;
@@ -333,10 +369,15 @@ function createAccountantService(options = {}) {
     const known = await Messages.findById(id).lean();
     if (known) { if (known.agentId !== agent._id || known.kind !== 'owner') throw fail('That id is already used.', 409); return view(known); }
     const row = await inOrder(() => insert('owner', text.trim(), { _id: id, delivered: false, turnId: null }));
-    if (agent.problem?.retryAt) await update({ 'problem.retryAt': new Date(now()) });
+    await tryAgain();
     if (run && !run.stopped && run.kind !== 'owner') { run.kind = 'owner'; clearTimeout(run.wrapUp); if (agent.turn) await update({ 'turn.kind': 'owner' }); }
     if (run?.session && !run.stopped) pass(row); else void tick();
     return view(row);
+  }
+  // The owner is here: try a program that failed lately again at once, except one whose plan is used up.
+  async function tryAgain() {
+    const set = Object.fromEntries(Object.keys(PROGRAMS).filter(e => later(known(e).until) && known(e).why?.code !== 'limit').map(e => ['engines.' + e + '.until', null]));
+    if (Object.keys(set).length) await update(set);
   }
   function halt() {
     if (!run || run.stopped) return;
@@ -356,8 +397,8 @@ function createAccountantService(options = {}) {
       if (['enabled', 'continuing'].includes(name) && typeof value === 'boolean') set[name] = value;
       else if (name === 'paceMinutes' && whole(value, 5, 1440)) set[name] = value;
       else if (name === 'reservePercent' && whole(value, 10, 100)) set[name] = value;
-      else if (name === 'model' && MODELS.includes(value)) set[name] = value;
-      else if (name === 'effort' && EFFORTS.includes(value)) set[name] = value;
+      else if (name === 'model' && MODELS.includes(value) || name === 'backupModel' && (value === '' || MODELS.includes(value))) set[name] = value;
+      else if (['effort', 'backupEffort'].includes(name) && EFFORTS.includes(value)) set[name] = value;
       else if (name === 'instructions' && typeof value === 'string' && value.length <= 20000) set[name] = value;
       else throw fail('That setting or value is not available: ' + name + '.');
     }
@@ -371,7 +412,7 @@ function createAccountantService(options = {}) {
   // "Start now" and "Try again".
   async function wake(user) {
     await forUser(user, { write: true });
-    if (!run) { await update({ next: { ...(agent.next || {}), at: new Date(now()), by: ['restart', 'resume'].includes(agent.next?.by) ? 'restart' : 'owner' }, limitedUntil: null, ...(agent.problem ? { 'problem.retryAt': new Date(now()) } : {}) }); void tick(); }
+    if (!run) { await tryAgain(); await update({ next: { ...(agent.next || {}), at: new Date(now()), by: ['restart', 'resume'].includes(agent.next?.by) ? 'restart' : 'owner' } }); void tick(); }
     return state();
   }
 

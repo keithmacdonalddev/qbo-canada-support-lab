@@ -116,7 +116,7 @@ async function main(argv) {
     options[name] = rest[i + 1] === undefined || rest[i + 1].startsWith('--') ? true : rest[++i];
   }
   const json = file => JSON.parse(fs.readFileSync(file === '-' ? 0 : file, 'utf8').replace(/^\uFEFF/, ''));
-  const why = { key: options.key, reason: options.reason, allowRepeat: options.allowRepeat === true, bankEventId: options.bankEvent };
+  const why = { key: options.key, reason: options.reason, allowRepeat: options.allowRepeat === true, bankEventId: options.bankEvent || options.bankEventId };
   switch (command) {
     case 'query': return qbo.query(plain.join(' '));
     case 'queryAll': return qbo.queryAll(plain.join(' '));

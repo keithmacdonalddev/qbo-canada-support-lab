@@ -46,7 +46,7 @@ function processStart(pid) {
 async function stopLeftover(child) {
   if (!child?.pid || !child.startedMs) return false;
   const live = await processStart(child.pid);
-  if (!live || !/^claude/i.test(live.name) || Math.abs(live.startedMs - child.startedMs) > 1500) return false;
+  if (!live || !/^(claude|codex)/i.test(live.name) || Math.abs(live.startedMs - child.startedMs) > 1500) return false;
   await killTree(child.pid);
   return true;
 }
@@ -132,4 +132,4 @@ function startSession({ claude = findClaude(), cwd, root, promptFile, sessionId 
     done,
   };
 }
-module.exports = { startSession, childEnv, settings, classify, stopLeftover, findClaude, killTree };
+module.exports = { startSession, childEnv, settings, classify, stopLeftover, findClaude, killTree, processStart };

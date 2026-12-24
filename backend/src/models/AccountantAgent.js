@@ -13,15 +13,17 @@ const schema = new mongoose.Schema({
   continuing: { type: Boolean, default: true },
   paceMinutes: { type: Number, default: 30, min: 5, max: 1440 },
   reservePercent: { type: Number, default: 80, min: 10, max: 100 },
-  model: { type: String, default: 'claude-opus-5-6' },
-  effort: { type: String, default: 'high' },
+  model: { type: String, default: 'gpt-6.3-astra' },
+  effort: { type: String, default: 'medium' },
+  // Takes over while the first choice cannot work. Empty: no backup.
+  backupModel: { type: String, default: 'claude-opus-5-6' },
+  backupEffort: { type: String, default: 'high' },
   instructions: { type: String, default: '', maxlength: 20000 },
-  sessionId: { type: String, default: null },
+  // Per program (codex, claude): { sessionId, usage: { at, windows }, until, why, failures }
+  engines: { type: mongoose.Schema.Types.Mixed, default: () => ({}) },
+  lastEngine: { type: String, default: null },
   seq: { type: Number, default: 0 },
   next: { type: mongoose.Schema.Types.Mixed, default: null }, // { at, why, by }
-  usage: { type: mongoose.Schema.Types.Mixed, default: null }, // latest plan windows
-  limitedUntil: { type: Date, default: null },
-  problem: { type: mongoose.Schema.Types.Mixed, default: null }, // { code, message, at, failures }
   turn: { type: mongoose.Schema.Types.Mixed, default: null }, // { id, kind, startedAt }
   child: { type: mongoose.Schema.Types.Mixed, default: null }, // { pid, startedMs } of the running session
   lease: { type: mongoose.Schema.Types.Mixed, default: null }, // { token, pid, expiresAt }

@@ -35,10 +35,10 @@ export function describeState(state, now = Date.now()) {
   if (!state) return { tone: 'muted', title: 'Loading', detail: '' }
   const next = state.next ? (state.next.why || 'Carry on with the business') : ''
   switch (state.status) {
-    case 'working': return { tone: 'ok', title: state.turn?.stopping ? 'Stopping' : 'Working', detail: 'since ' + time(state.turn.startedAt) }
+    case 'working': return { tone: 'ok', title: state.turn?.stopping ? 'Stopping' : 'Working', detail: (state.worker ? 'with ' + state.worker.name + (state.worker.backup ? ' (backup) ' : ' ') : '') + 'since ' + time(state.turn.startedAt) }
     case 'attention': return { tone: 'danger', title: 'Not running', detail: state.problem.message + ' Next try ' + when(state.problem.retryAt, now) + '.' }
-    case 'limited': return { tone: 'attention', title: 'Waiting for the Claude plan', detail: 'The plan limit is used up. Carries on ' + when(state.limitedUntil, now) + '.' }
-    case 'reserve': return { tone: 'attention', title: 'Leaving you your Claude allowance', detail: state.reservePercent + '% of the plan is used. Carries on by itself ' + when(state.holdUntil, now) + '. You can still ask for anything now.' }
+    case 'limited': return { tone: 'attention', title: 'Waiting for your AI plans', detail: 'They are used up. Carries on ' + when(state.limitedUntil, now) + '.' }
+    case 'reserve': return { tone: 'attention', title: 'Leaving you your Claude allowance', detail: 'Over ' + state.reservePercent + '% of the Claude plan is used. Carries on by itself ' + when(state.holdUntil, now) + '. You can still ask for anything now.' }
     case 'paused': return { tone: 'muted', title: 'Paused', detail: 'Answers you, but does nothing by itself.' }
     case 'off': return { tone: 'muted', title: 'Turned off', detail: state.headline || '' }
     default: return { tone: 'ok', title: 'Next ' + when(state.next?.at || now, now), detail: next }

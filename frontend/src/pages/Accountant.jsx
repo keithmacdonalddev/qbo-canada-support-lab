@@ -12,7 +12,7 @@ import '../styles/accountant.css'
 const DRAFT = 'tdl.accountant.draft'
 const readDraft = () => { try { return sessionStorage.getItem(DRAFT) || '' } catch { return '' } }
 const keepDraft = (text) => { try { sessionStorage.setItem(DRAFT, text) } catch { /* storage is optional */ } }
-const MODEL_NAMES = { 'claude-opus-5-6': 'Opus 5.6', 'claude-sonnet-5-6': 'Sonnet 5.6 (uses less of the plan)', 'claude-fable-5-2': 'Fable 5.2' }
+const MODEL_NAMES = { 'gpt-6.3-astra': 'Astra 6.3 (ChatGPT plan)', 'claude-opus-5-6': 'Opus 5.6 (Claude plan)', 'claude-sonnet-5-6': 'Sonnet 5.6 (Claude plan)', 'claude-fable-5-2': 'Fable 5.2 (Claude plan)' }
 const EFFORT_NAMES = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Very high', max: 'Maximum' }
 const PACES = [[10, '10 minutes'], [20, '20 minutes'], [30, '30 minutes'], [60, 'Hour'], [120, '2 hours'], [240, '4 hours'], [720, '12 hours']]
 const RESERVES = [50, 60, 70, 80, 90, 100]
@@ -102,8 +102,11 @@ function Composer({ working, disabled, stopping, onSend, onStop }) {
 
 function SettingsDialog({ state, onClose, onSave }) {
   const dialog = useRef(null), [busy, setBusy] = useState(false)
-  const [form, setForm] = useState({ paceMinutes: state.paceMinutes, reservePercent: state.reservePercent, model: state.model, effort: state.effort, instructions: state.instructions, enabled: state.enabled })
+  const [form, setForm] = useState({ paceMinutes: state.paceMinutes, reservePercent: state.reservePercent, model: state.model, effort: state.effort, backupModel: state.backupModel, backupEffort: state.backupEffort, instructions: state.instructions, enabled: state.enabled })
   useEffect(() => { const node = dialog.current; node.showModal(); return () => node.close() }, [])
+  // The backup has to be on the other plan, or it would run out together with the main one.
+  const isGpt = (m) => m.startsWith('gpt-')
+  const setModel = (model) => setForm({ ...form, model, backupModel: form.backupModel && isGpt(form.backupModel) === isGpt(model) ? state.models.find((m) => isGpt(m) !== isGpt(model)) || '' : form.backupModel })
   const field = (name, number) => ({ value: form[name], onChange: (e) => setForm({ ...form, [name]: number ? Number(e.target.value) : e.target.value }) })
   const withCurrent = (list, value, label) => (list.some(([v]) => v === value) ? list : [...list, [value, label]].sort((a, b) => a[0] - b[0]))
   const save = async (event) => { event.preventDefault(); setBusy(true); if (await onSave(form)) onClose(); else setBusy(false) }
@@ -116,12 +119,16 @@ function SettingsDialog({ state, onClose, onSave }) {
             <select {...field('paceMinutes', true)}>{withCurrent(PACES, state.paceMinutes, state.paceMinutes + ' minutes').map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
             <small>It can choose another time when that suits the work better.</small>
           </label>
-          <label>Stop working by itself when the Claude plan is
+          <label>Stop using the Claude plan for its own work when it is
             <select {...field('reservePercent', true)}>{withCurrent(RESERVES.map((v) => [v, v + '% used']), state.reservePercent, state.reservePercent + '% used').map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
-            <small>Keeps the rest for you. Your own messages are always answered while the plan has room.</small>
+            <small>Keeps the rest for you. Your own messages are always answered while a plan has room.</small>
           </label>
-          <label>Claude model<select {...field('model')}>{state.models.map((m) => <option key={m} value={m}>{MODEL_NAMES[m] || m}</option>)}</select></label>
+          <label>Main model<select value={form.model} onChange={(e) => setModel(e.target.value)}>{state.models.map((m) => <option key={m} value={m}>{MODEL_NAMES[m] || m}</option>)}</select></label>
           <label>Thinking effort<select {...field('effort')}>{state.efforts.map((m) => <option key={m} value={m}>{EFFORT_NAMES[m] || m}</option>)}</select></label>
+          <label>Backup model<select {...field('backupModel')}><option value="">None</option>{state.models.filter((m) => isGpt(m) !== isGpt(form.model)).map((m) => <option key={m} value={m}>{MODEL_NAMES[m] || m}</option>)}</select>
+            <small>Takes over when the main one is unavailable or has run out.</small>
+          </label>
+          <label>Backup thinking effort<select {...field('backupEffort')}>{state.efforts.map((m) => <option key={m} value={m}>{EFFORT_NAMES[m] || m}</option>)}</select></label>
           <label className="acc-wide">Standing instructions
             <textarea rows={6} maxLength={20000} placeholder="Anything it should always keep in mind. You can also just tell it in the conversation." {...field('instructions')} />
           </label>
@@ -133,17 +140,17 @@ function SettingsDialog({ state, onClose, onSave }) {
   )
 }
 
-function Usage({ usage }) {
+function Usage({ name, usage, credits }) {
   const names = { five_hour: '5 hours', seven_day: 'Week' }
-  const rows = Object.entries(usage?.windows || {}).filter(([name]) => names[name])
+  const rows = Object.entries(usage?.windows || {}).filter(([key]) => names[key])
   if (!rows.length) return null
   return (
     <section>
-      <h2>Claude plan used</h2>
-      {rows.map(([name, w]) => (
-        <div key={name} className="acc-meter"><span>{names[name]}</span><meter min="0" max="100" value={w.percent} aria-label={'Claude plan used, ' + names[name]} /><b>{w.percent}%</b></div>
+      <h2>{name} plan used</h2>
+      {rows.map(([key, w]) => (
+        <div key={key} className="acc-meter"><span>{names[key]}</span><meter min="0" max="100" value={w.percent} aria-label={name + ' plan used, ' + names[key]} /><b>{w.percent}%</b></div>
       ))}
-      <p className="acc-quiet">Includes your own Claude chats. As of {timeOfDay(usage.at)}.</p>
+      <p className="acc-quiet">Includes your own chats.{credits ? ' Carries on with extra credits when used up.' : ''} As of {timeOfDay(usage.at)}.</p>
     </section>
   )
 }
@@ -225,7 +232,7 @@ function Conversation({ ready }) {
       <aside className="acc-side" aria-label="What the accountant has done">
         {working && state.next?.why && <section><h2>Next</h2><p>{state.next.why}</p></section>}
         <Changes changes={acc.changes} counts={state?.counts} />
-        <Usage usage={state?.usage} />
+        {state?.plans?.map((plan) => <Usage key={plan.name} name={plan.name} usage={plan.usage} credits={plan.credits} />)}
       </aside>
       {settings && state && <SettingsDialog state={state} onClose={() => setSettings(false)} onSave={acc.configure} />}
     </div>

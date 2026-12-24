@@ -181,7 +181,7 @@ test('the helper port answers only the open session', async () => {
 
 function living({ agent = {}, results = [] } = {}) {
   const sessions = [], environment = require('../src/config').qbo.environment, id = environment + ':' + REALM;
-  const Agents = memory([{ _id: id, environment, realmId: REALM, connectionId: CONNECTION, ownerId: OWNER, enabled: true, continuing: true, paceMinutes: 30, reservePercent: 80, model: 'm', effort: 'high', instructions: '', seq: 0, sessionId: 's0', next: { at: new Date(Date.now() + 3600000), why: 'later', by: 'pace' }, ...agent }]), Messages = memory();
+  const Agents = memory([{ _id: id, environment, realmId: REALM, connectionId: CONNECTION, ownerId: OWNER, enabled: true, continuing: true, paceMinutes: 30, reservePercent: 80, model: 'gpt-6.3-astra', effort: 'medium', backupModel: '', backupEffort: 'high', instructions: '', seq: 0, lastEngine: 'codex', engines: { codex: { sessionId: 's0' } }, next: { at: new Date(Date.now() + 3600000), why: 'later', by: 'pace' }, ...agent }]), Messages = memory();
   const Connections = { findOne: () => { const q = { sort: () => q, select: () => q, lean: async () => ({ _id: CONNECTION, userId: OWNER, realmId: REALM }) }; return q; } };
   const service = createAccountantService({ Agents, Messages, Connections, stopLeftover: async () => false, prepareWorkspace: async () => ({ home: '.', promptFile: 'p' }), broker: { counts: async () => ({}), recover: async () => 0, changes: async () => [] }, bankLink: { catchUp: async () => {} }, browser: { stop: async () => {}, open: () => false }, tools: { start: async () => 1, open: () => ({}), shut() {}, close() {} },
     startSession: options => { let end; const s = { options, sent: [], send: (uuid, text) => { s.sent.push({ uuid, text }); return true; }, interrupt: () => end({ ok: false, stopped: true, sessionId: 's0' }), kill: async () => end({ ok: false, stopped: true }), done: new Promise(r => { end = r; }), end: r => end(r) }; sessions.push(s); if (results.length) queueMicrotask(() => end(results.shift())); return s; } });
@@ -203,13 +203,13 @@ test('it carries on by itself when due, but not when paused or when the plan res
   const due = { next: { at: new Date(0), why: 'Chase late payers', by: 'accountant' } };
   const a = living({ agent: due }); await a.service.tick(); await settle(); assert.match(a.sessions[0].sent[0].text, /Chase late payers/); await a.service.close();
   const b = living({ agent: { ...due, continuing: false } }); await b.service.tick(); assert.equal(b.sessions.length, 0); await b.service.close();
-  const c = living({ agent: { ...due, usage: { windows: { five_hour: { percent: 85, resetsAt: new Date(Date.now() + 3600000) } } } } }); await c.service.tick(); assert.equal(c.sessions.length, 0); await c.service.close();
+  const c = living({ agent: { ...due, model: 'claude-opus-5-6', engines: { claude: { usage: { windows: { five_hour: { percent: 85, resetsAt: new Date(Date.now() + 3600000) } } } } } } }); await c.service.tick(); assert.equal(c.sessions.length, 0); await c.service.close();
 });
 test('work cut off by a restart is taken up again, and a plan limit waits for its reset', async () => {
   const until = new Date(Date.now() + 3600000);
   const { service, sessions, Agents, Messages } = living({ agent: { turn: { id: 'x', kind: 'owner' } }, results: [{ ok: false, kind: 'limit', resetsAt: until, sessionId: 's0' }] });
   await service.tick(); await settle(); assert.equal(sessions.length, 1); assert.match(sessions[0].sent[0].text, /cut off/);
-  assert.equal(+Agents.rows[0].limitedUntil, +until); assert.ok(Messages.rows.some(m => m.kind === 'notice')); await service.tick(); assert.equal(sessions.length, 1); await service.close();
+  assert.equal(+Agents.rows[0].engines.codex.until, +until); assert.ok(Messages.rows.some(m => m.kind === 'notice')); await service.tick(); assert.equal(sessions.length, 1); await service.close();
 });
 test('stop ends the work; another account cannot use the accountant', async () => {
   const { service, sessions, Agents, Messages, user } = living({ agent: { next: { at: new Date(0), by: 'pace' } } });
@@ -234,8 +234,41 @@ test('stop also drops what was not read yet', async () => {
 });
 test('a storage failure while closing a session does not wedge the accountant', async () => {
   const { service, sessions, Agents, user } = living(), save = Agents.findOneAndUpdate; let broken = false;
-  Agents.findOneAndUpdate = (f, u, o) => { if (broken && u.$set && 'sessionId' in u.$set) { broken = false; throw new Error('storage'); } return save(f, u, o); };
+  Agents.findOneAndUpdate = (f, u, o) => { if (broken && u.$set && 'engines.codex.sessionId' in u.$set) { broken = false; throw new Error('storage'); } return save(f, u, o); };
   await service.send(user, { id: MID, text: 'Do this' }); await settle(); sessions[0].options.handlers.onDelivered(MID); await settle();
   broken = true; sessions[0].end({ ok: true, sessionId: 's0' }); await settle(); await service.tick(); await settle();
   assert.equal(sessions.length, 2); await service.close();
+});
+test('the backup takes over when the first plan runs out, knows the conversation, and hands back', async () => {
+  const until = new Date(Date.now() + 3600000), { service, sessions, Agents, Messages, user } = living({ agent: { backupModel: 'claude-opus-5-6' } });
+  await service.send(user, { id: MID, text: 'Pay the rent' }); await settle();
+  assert.equal(sessions[0].options.model, 'gpt-6.3-astra'); assert.equal(sessions[0].options.effort, 'medium');
+  sessions[0].options.handlers.onDelivered(MID); await settle(); sessions[0].end({ ok: false, kind: 'limit', resetsAt: until, sessionId: 's0' }); await settle(); await settle();
+  assert.equal(sessions[1].options.model, 'claude-opus-5-6'); assert.match(sessions[1].sent[0].text, /Pay the rent/); assert.ok(Messages.rows.some(m => /Opus 5.6 is taking over/.test(m.text)));
+  sessions[1].options.handlers.onDelivered(sessions[1].sent[0].uuid); await settle(); sessions[1].end({ ok: true, sessionId: 'c1' }); await settle(); Agents.rows[0].engines.codex.until = new Date(0);
+  await service.send(user, { id: MID.replace(/1/g, '3'), text: 'Thanks' }); await settle();
+  assert.equal(sessions[2].options.model, 'gpt-6.3-astra'); assert.equal(sessions[2].options.sessionId, 's0'); assert.match(sessions[2].sent[0].text, /Another model/); await service.close();
+});
+test('a Codex session reads, redirects, answers and closes', async () => {
+  const child = new EventEmitter(); Object.assign(child, { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
+  const asked = [], read = [], events = [], say = v => child.stdout.write(JSON.stringify(v) + '\n'); let turns = 0;
+  child.stdin.on('data', d => String(d).trim().split('\n').map(JSON.parse).forEach(m => {
+    asked.push(m); const { id, method, params } = m; if (id === undefined) return;
+    if (method === 'config/read') return say({ id, result: { config: { mcp_servers: { other: {} } } } });
+    if (method === 'thread/start') return say({ id, result: { thread: { id: 't1' } } });
+    if (method === 'turn/start') { const turn = { id: 'u' + ++turns, status: 'inProgress' }; say({ id, result: { turn } }); say({ method: 'turn/started', params: { threadId: 't1', turn } }); return say({ method: 'item/started', params: { threadId: 't1', item: { type: 'userMessage', id: 'i', clientId: params.clientUserMessageId } } }); }
+    say({ id, result: method === 'account/rateLimits/read' ? { rateLimits: { limitId: 'codex', primary: { usedPercent: 82, windowDurationMins: 10080, resetsAt: 9 } } } : {} });
+  }));
+  child.stdin.on('finish', () => child.emit('close', 0));
+  const session = require('../src/accountant-agent/engine-codex').startSession({ codex: 'codex', cwd: '.', promptFile: __filename, model: 'gpt-6.3-astra', effort: 'medium', env: {}, handlers: { onDelivered: id => read.push(id), onEvent: e => events.push(e), onUsage: u => events.push(u) }, spawnProcess: () => child });
+  session.send('one', 'hello'); await settle(); session.send('two', 'and this'); await settle();
+  assert.deepEqual(asked.find(m => m.method === 'thread/start').params.config['mcp_servers.other.enabled'], false);
+  assert.equal(asked.find(m => m.method === 'turn/steer').params.expectedTurnId, 'u1');
+  say({ method: 'item/completed', params: { threadId: 't1', item: { type: 'commandExecution', id: 'c', command: 'node work/x.js', status: 'completed', exitCode: 1, aggregatedOutput: 'no' } } });
+  say({ method: 'item/completed', params: { threadId: 't1', item: { type: 'agentMessage', id: 'a', text: 'Done' } } });
+  say({ method: 'turn/completed', params: { threadId: 't1', turn: { id: 'u1', status: 'completed' } } }); await new Promise(r => setTimeout(r, 800));
+  assert.equal(turns, 2); assert.deepEqual(read, ['one', 'two']); // read too late for the first turn, so it starts the next
+  say({ method: 'turn/completed', params: { threadId: 't1', turn: { id: 'u2', status: 'completed' } } });
+  const result = await session.done; assert.equal(result.ok, true); assert.equal(result.sessionId, 't1');
+  assert.ok(events.some(e => e.unifiedWindows?.seven_day.utilization === 0.82)); assert.ok(events.some(e => e.message?.content[0].is_error)); assert.ok(events.some(e => e.message?.content[0].text === 'Done'));
 });
