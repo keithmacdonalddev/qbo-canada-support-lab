@@ -78,6 +78,15 @@ function createAccountantService(options = {}) {
   const view = row => ({ id: row._id, seq: row.seq, at: row.at, kind: row.kind, text: row.text, turnId: row.turnId, ...(row.kind === 'owner' ? { delivered: row.delivered !== false, ...(row.cancelled ? { cancelled: true } : {}) } : {}), ...(row.step ? { step: row.step } : {}) });
 
   // ---- which company, and only one worker for it ----
+  // The name was stored when the company was connected; QuickBooks' own, from the last sync, replaces it.
+  async function currentName(connection, environment) {
+    if (!connection || options.Connections) return connection?.companyName;
+    const info = await require('../models/CompanySyncRecord').findOne({ environment, realmId: connection.realmId, entity: 'CompanyInfo', deleted: false }).select('record.CompanyName').lean();
+    const name = info?.record?.CompanyName;
+    if (!name || name === connection.companyName) return connection.companyName;
+    await require('../models/Connection').updateOne({ _id: connection._id, status: 'active' }, { $set: { companyName: name } }, { timestamps: false });
+    return name;
+  }
   async function find() {
     const environment = require('../config').qbo.environment;
     const Connections = options.Connections || require('../models/Connection');
@@ -86,7 +95,7 @@ function createAccountantService(options = {}) {
     if (existing) {
       // It stays with its company and owner, whatever is connected later and by whom.
       const connection = await newest({ realmId: existing.realmId, userId: existing.ownerId });
-      companyName = connection?.companyName || companyName;
+      companyName = await currentName(connection, environment) || companyName;
       if (connection && String(connection._id) !== existing.connectionId) return Agents.findOneAndUpdate({ _id: existing._id }, { $set: { connectionId: String(connection._id) } }, { new: true }).lean();
       return existing;
     }
