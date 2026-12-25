@@ -35,6 +35,17 @@ function settled(outcome) {
 }
 const today = () => { const d = new Date(); return [d.getFullYear(), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')].join('-'); };
 
+// Keep the diagnostic available for inspection, but stop old payment scripts
+// before a comparison can silently succeed with incomplete data (or NaN).
+function describePartial(activity) {
+  if (!activity || activity.coverage?.completeCurrentBalance === true || !Object.hasOwn(activity, 'boundedBalanceMinor')) return;
+  activity.partialActivity = { boundedBalanceMinor: activity.boundedBalanceMinor };
+  delete activity.boundedBalanceMinor;
+  Object.defineProperty(activity, 'boundedBalanceMinor', {
+    get() { throw new Error('Incomplete bank history. Use bank("cashPosition", accountId) and reference/cash-for-payments.md.'); },
+  });
+}
+
 const qbo = {
   today,
   /** Rows for one query (QuickBooks returns at most 1000). */
@@ -74,9 +85,16 @@ const qbo = {
   changes: options => call('changes', options || {}),
   /** Close an uncertain change after looking in QuickBooks: { id } if it is there, { notSaved: true } if not. */
   settle: (key, outcome) => call('settle', key, outcome || {}),
+  /** Advice only. Read reference/delegation.md before assigning a specialist. */
+  delegate: (role, input) => call('delegate', role, input),
+  reports: (after = 0) => call('reports', after),
+  signOff: (id, decisions) => call('signOff', id, decisions),
   /** The simulated online bank. Files are saved in work/ and come back as { file }. */
   async bank(method, ...args) {
     const reply = await call('bank', method, ...args);
+    if (method === 'activity') describePartial(reply);
+    if (method === 'accountDetail') describePartial(reply?.independentActivity);
+    if (method === 'accounts') for (const account of reply?.accounts || []) describePartial(account.independentActivity);
     if (!reply || reply.base64 === undefined) return reply;
     fs.mkdirSync(WORK, { recursive: true });
     const file = path.join(WORK, path.basename(reply.name));
@@ -102,6 +120,8 @@ const HELP = `node tools/qbo.cjs <command>
   attach file.pdf --entity Bill --id 123 --key K --reason "why"
   changes [text]                   what you have changed
   settle KEY --id 123 | --not-saved
+  delegate reviewer|bookkeeper brief.json    (advice only, see reference/delegation.md)
+  reports [afterSeq] | signOff REPORT_ID decisions.json
   bank accounts                    (method, then JSON arguments)
   browser start | stop | <agent-browser command>
   next --minutes 45 --why "..."
@@ -130,6 +150,9 @@ async function main(argv) {
     case 'attach': return qbo.attach(plain[0], { ...why, entity: options.entity, id: options.id, note: options.note });
     case 'changes': return qbo.changes({ search: plain.join(' '), limit: options.limit, status: options.status });
     case 'settle': return qbo.settle(plain[0], { id: options.id, notSaved: options.notSaved === true });
+    case 'delegate': return qbo.delegate(plain[0], json(plain[1]));
+    case 'reports': return qbo.reports(Number(plain[0] || 0));
+    case 'signOff': return qbo.signOff(plain[0], json(plain[1]));
     case 'bank': return qbo.bank(plain[0], ...plain.slice(1).map(p => { try { return /^[{[]/.test(p) ? JSON.parse(p) : p; } catch { throw new Error('That is not valid JSON: ' + p); } }));
     case 'next': return qbo.next({ minutes: Number(options.minutes), why: options.why });
     default: return HELP;

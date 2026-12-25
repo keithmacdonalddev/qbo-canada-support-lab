@@ -184,14 +184,90 @@ test('the helper port answers only the open session', async () => {
   server.shut(); assert.equal((await ask(key)).status, 403); server.close();
 });
 
-function living({ agent = {}, results = [], now, recover = async () => 0 } = {}) {
+function living({ realTools = false, consult, agent = {}, results = [], now, recover = async () => 0 } = {}) {
   const sessions = [], environment = require('../src/config').qbo.environment, id = environment + ':' + REALM;
   const Agents = memory([{ _id: id, environment, realmId: REALM, connectionId: CONNECTION, ownerId: OWNER, enabled: true, continuing: true, paceMinutes: 30, reservePercent: 80, model: 'gpt-6.3-astra', effort: 'medium', backupModel: '', backupEffort: 'high', instructions: '', seq: 0, lastEngine: 'codex', engines: { codex: { sessionId: 's0' } }, next: { at: new Date(Date.now() + 3600000), why: 'later', by: 'pace' }, ...agent }]), Messages = memory();
   const Connections = { findOne: () => { const q = { sort: () => q, select: () => q, lean: async () => ({ _id: CONNECTION, userId: OWNER, realmId: REALM }) }; return q; } };
-  const service = createAccountantService({ Agents, Messages, Connections, now, stopLeftover: async () => false, prepareWorkspace: async () => ({ home: '.', promptFile: 'p' }), broker: { counts: async () => ({}), recover, changes: async () => [] }, bankLink: { catchUp: async () => {} }, browser: { stop: async () => {}, open: () => false }, tools: { start: async () => 1, open: () => ({}), shut() {}, close() {} },
+  const service = createAccountantService({ Agents, Messages, Connections, now, stopLeftover: async () => false, prepareWorkspace: async () => ({ home: '.', promptFile: 'p' }), broker: { counts: async () => ({}), recover, changes: async () => [] }, bankLink: { catchUp: async () => {} }, browser: { stop: async () => {}, open: () => false }, consult, tools: realTools ? undefined : { start: async () => 1, open: () => ({}), shut() {}, close() {} },
     startSession: options => { let end; const s = { options, sent: [], send: (uuid, text) => { s.sent.push({ uuid, text }); return true; }, interrupt: () => end({ ok: false, stopped: true, sessionId: 's0' }), kill: async () => end({ ok: false, stopped: true }), done: new Promise(r => { end = r; }), end: r => end(r) }; sessions.push(s); if (results.length) queueMicrotask(() => end(results.shift())); return s; } });
   return { service, sessions, Agents, Messages, user: { id: OWNER, actorId: OWNER } };
 }
+
+const team = { backupModel: 'claude-opus-5-6', backupEffort: 'high' };
+const proposal = { role: 'reviewer', asOf: '2026-12-25', period: 'December', missing: 'Receipt',
+  items: [{ finding: 'Cash shortfall', evidence: 'Register', action: 'Reserve funds', verify: 'Check receipt' },
+    { finding: 'Other', evidence: 'File', action: 'Check', verify: 'Check balance' }] };
+async function askSpecialist(session, name, ...args) {
+  const env = session.options.env;
+  const res = await fetch('http://127.0.0.1:' + env.ACCOUNTANT_PORT, { method: 'POST', headers: { 'X-Accountant-Key': env.ACCOUNTANT_KEY }, body: JSON.stringify({ name, args }) });
+  return res.json();
+}
+test('chief signs off proposals, preserving decisions across sessions and pages', async t => {
+  const { service, user, Messages, sessions } = living({ realTools: true, agent: team, consult: async ({ model }) => {
+    assert.equal(model, team.backupModel);
+    return proposal;
+  } });
+  t.after(() => service.close());
+  await service.tick();
+  await service.send(user, { id: MID, text: 'Review cash' });
+  await settle();
+  const first = sessions[0];
+  const fakeBrief = { task: 'before' + first.options.env.ACCOUNTANT_KEY + 'after' };
+  assert.match((await askSpecialist(first, 'delegate', 'reviewer', fakeBrief)).error, /credentials/);
+  const { data: report } = await askSpecialist(first, 'delegate', 'reviewer', {});
+  assert.equal(report.status, 'proposal');
+  assert.match(Messages.rows.find(r => r._id === report.id).text, /Cash shortfall/);
+  assert.ok((await askSpecialist(first, 'signOff', report.id, [])).error);
+  const decisions = [{ item: 1, decision: 'accept', reason: 'Checked', followUp: 'Payment 15' },
+    { item: 2, decision: 'defer', reason: 'Await statement', followUp: 'Chief tomorrow' }];
+  assert.equal((await askSpecialist(first, 'signOff', report.id, decisions)).data.open, true);
+  first.end({ ok: true, sessionId: 's0' }); await settle();
+  await service.send(user, { id: MID.replace('1111', '2222'), text: 'Decide' }); await settle();
+  const next = sessions[1];
+  assert.match(next.sent[0].text, /proposals need your judgment/);
+  assert.match((await askSpecialist(first, 'reports')).error, /ended/);
+  assert.equal((await askSpecialist(next, 'reports')).data[0].decisions[1].decision, 'defer');
+  assert.ok((await askSpecialist(next, 'signOff', report.id, [{ ...decisions[0], decision: 'reject' }, decisions[1]])).error);
+  decisions[1].decision = 'reject';
+  for (let i = 0; i < 2; i++) assert.equal((await askSpecialist(next, 'signOff', report.id, decisions)).data.open, false);
+  assert.deepEqual((await askSpecialist(next, 'reports')).data, []);
+  const row = Messages.rows.find(r => r._id === report.id);
+  assert.equal(row.text.match(/Chief accountant’s decisions/g).length, 2);
+  for (let i = 1; i <= 6; i++) await Messages.create({ ...row, _id: 'copy' + i, seq: 200 + i, specialist: { ...row.specialist, open: true } });
+  const page = (await askSpecialist(next, 'reports')).data;
+  assert.equal(page.length, 5);
+  assert.equal((await askSpecialist(next, 'reports', page.at(-1).seq)).data[0].id, 'copy6');
+});
+
+test('held plans and missing providers do not start a consultation', async t => {
+  const until = new Date(Date.now() + 60000);
+  for (const agent of [{}, { ...team, engines: { claude: { until, why: { code: 'limit' } } } },
+    { ...team, engines: { claude: { usage: { windows: { week: { percent: 80, resetsAt: until } } } } } }]) {
+    let called = false;
+    const { service, user, sessions } = living({ realTools: true, agent, consult: async () => { called = true; } });
+    t.after(() => service.close());
+    await service.tick(); await service.send(user, { id: MID, text: 'Review' }); await settle();
+    assert.match((await askSpecialist(sessions[0], 'delegate', 'bookkeeper', {})).error, /independently/);
+    assert.equal(called, false);
+  }
+});
+
+test('concurrent assignments and stale results cannot outlive the chief', { timeout: 5000 }, async t => {
+  let began, cancelled;
+  const started = new Promise(resolve => { began = resolve; });
+  const { service, user, sessions, Messages } = living({ realTools: true, agent: team, consult: ({ signal }) =>
+    new Promise(resolve => { signal.addEventListener('abort', () => { cancelled = true; resolve(proposal); }); began(); }) });
+  t.after(() => service.close());
+  await service.tick(); await service.send(user, { id: MID, text: 'Review' }); await settle();
+  const job = askSpecialist(sessions[0], 'delegate', 'reviewer', {});
+  await started;
+  assert.match((await askSpecialist(sessions[0], 'delegate', 'bookkeeper', {})).error, /already working/);
+  await service.stop(user);
+  assert.ok((await job).error);
+  assert.equal(cancelled, true);
+  assert.ok(!Messages.rows.some(r => r.specialist));
+});
+
 const settle = () => new Promise(r => setTimeout(r, 60));
 const MID = '11111111-1111-4111-8111-111111111111';
 test('supervised reload declines during a tick or active session and stops an idle worker immediately', async () => {

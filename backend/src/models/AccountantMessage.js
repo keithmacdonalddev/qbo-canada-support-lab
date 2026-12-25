@@ -13,6 +13,8 @@ const schema = new mongoose.Schema({
   delivered: { type: Boolean, default: undefined },
   // Stopped by the owner before it was read; it is not started later.
   cancelled: { type: Boolean, default: undefined },
+  // Advice and the chief's disposition travel with their conversation entry.
+  specialist: { type: mongoose.Schema.Types.Mixed, default: undefined },
   // Steps: { tool, label, detail, result, ok, ms }
   step: { type: mongoose.Schema.Types.Mixed, default: undefined },
   expiresAt: { type: Date, default: undefined },

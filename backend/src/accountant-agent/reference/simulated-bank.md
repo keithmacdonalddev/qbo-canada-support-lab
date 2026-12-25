@@ -35,7 +35,8 @@ Call with `qbo.bank(method, ...args)`. Account IDs are the QuickBooks account ID
 | Method and arguments | What you get |
 | --- | --- |
 | `('accounts')` | Bank-first accounts in `bankFirst`, then every older account with statement balance, pending items and recent independent activity |
-| `('accountDetail', accountId, { period: 'YYYY-MM' })` | One statement month: transactions with running balance and QuickBooks refs, outstanding items. Pass `{}` for the latest |
+| `('accountDetail', accountId, { period: 'YYYY-MM' })` | One statement month: transactions with running balance and QuickBooks refs, outstanding items. Select an explicit month. The default can show the frozen adoption month |
+| `('cashPosition', accountId)` | Adopted bank accounts only. [Payment evidence](cash-for-payments.md) with dated statements, later activity, outstanding debits and gaps |
 | `('activity', accountId, { state: 'all'\|'pending'\|'posted', offset, limit, expectedHash })` | Current items, newest first; limit at most 50. For later pages pass the first page's `activityHash` as `expectedHash` |
 | `('currentFeeds', accountId, { mode: 'incremental'\|'cumulative', offset, limit, expectedHash })` | Published CSV feeds; later pages need `expectedHash` = `registryHash` |
 | `('publishCurrentFeed', { accountId })` | Publishes newly posted items as an incremental CSV (the one to import) |

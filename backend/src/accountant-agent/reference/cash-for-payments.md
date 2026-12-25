@@ -1,0 +1,9 @@
+# Before committing cash
+
+Use the same account, date and currency throughout. Compare integer hundredths. Separate the bank's evidence from the QuickBooks register.
+
+1. For an adopted bank account call `await qbo.bank('cashPosition', accountId)`. It checks retained statements and the full recorded activity, including items outside the first page. For a bank-first account use its own posted lines and statements instead. A credit card balance is a liability.
+2. Read `status`, `coverage` and dates first. A partial result has `availableMinor: null`. Never coerce it to a number. The last retained closing is a reconstruction. Later known postings replace no missing days. In `partialEvidence`, outstanding and pending debits reduce the estimate once each. Pending and outstanding deposits cannot finance a payment. Neither this estimate nor the older activity diagnostic is authorization to spend.
+3. Inspect `accountDetail` for the exact statement month, outstanding items and register references. For a gap, compare the dated GeneralLedger report and later QuickBooks payments with actual statement files, postings and pending instructions. Check missing full months via `monthlyStatements`, including any readiness blockers. Retain evidence only for supported dates. A book entry alone cannot prove settlement. Never invent a quiet day, a balancing entry or a new opening.
+4. Use separately verified funds and dated commitments, including payroll, taxes, scheduled debits and an operating reserve. Avoid double reserving items already in the closing or later postings. If evidence is insufficient, investigate or use another evidenced account, reschedule what depends on it and continue other work. State the exact uncertainty.
+5. Re-read open bills, applied credits and saved changes before sending. Reuse stable event keys. Never replay a payment to repair a balance estimate. Check remaining balances, payment links and bank events afterwards.

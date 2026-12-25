@@ -38,7 +38,7 @@ A smaller quantity leaves the order open for the rest; QuickBooks closes it when
 | Subcontractors | Net 15 to 30 | Follows project work |
 
 ## Payment run (once or twice a week)
-1. List open bills by due date and check bank cash. Keep about two weeks of operating costs.
+1. List open bills by due date and [verify funds and outstanding commitments](cash-for-payments.md). Keep about two weeks of operating costs.
 2. Priority: rent, payroll remittances, tax, critical suppliers, then by due date. Take early-payment discounts when cash allows.
 3. Pay near the due date. If cash is tight, part-pay a non-critical bill and note why.
 4. Apply open supplier credits before paying cash.

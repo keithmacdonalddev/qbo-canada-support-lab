@@ -222,6 +222,7 @@ function createBankingWorkspaceService(dependencies = {}) {
     const context = await resolve(user);
     check(context.connection?.connected, 'Connect a company before using Banking.', 409, 'BANKING_DISCONNECTED');
     const scope = scoped({ environment: context.environment, realmId: context.connection.realmId, connectionId: String(context.connection.connectionId) });
+    check(!user.expectedBankScope || sameScope(scope, user.expectedBankScope), 'Accountant company changed during banking.', 409, 'BANKING_SCOPE_BOUNDARY');
     const actorId = String(user.actorId || user.id), ownerId = String(user.id);
     const action = write ? 'periods.manage' : 'periods.read';
     if (dependencies.authorize) await dependencies.authorize({ scope, actorId, ownerId, action });
@@ -495,6 +496,9 @@ function createBankingWorkspaceService(dependencies = {}) {
     const family = await store().list(bound.scope, { accountId }, null, { all:true });
     const rows = currentPeriods(family).filter(row => row.period <= throughPeriod).reverse();
     check(rows.length && rows.at(-1).period === throughPeriod, 'No retained baseline at this cutoff.', 404, 'BANKING_NOT_FOUND');
+    return validateRetainedChain(bound, accountId, rows);
+  }
+  async function validateRetainedChain(bound, accountId, rows) {
     for (const row of rows) {
       check(sameScope(row,bound.scope) && row.accountId === accountId && hash(row.snapshot) === row.contentHash, 'Retained package content changed.', 409);
       for (const file of row.snapshot.files) await artifact({path:file.path, sha256:file.sha256}, bound, accountId);
@@ -504,6 +508,34 @@ function createBankingWorkspaceService(dependencies = {}) {
     const record = await account(bound, accountId, rows[0].accountCurrency);
     const ledger = require('./independent-bank-ledger').buildLedgerBaseline({scope:bound.scope,account:record,packages:rows,manifests});
     return {ledger,manifests:new Map(rows.map((row,i)=>[row._id,manifests[i]]))};
+  }
+  async function cashPosition(user, accountId) {
+    check(id(accountId), 'Exact cash account required.');
+    const bound = await bind(user), frozen = await readLedger(bound, accountId);
+    check(frozen?.adoption?.at && frozen.account.accountType === 'Bank', 'Select an adopted bank account for cash evidence.', 409);
+    const day = value => require('./business-agent-cadence').localParts(Number(new Date(value))).date;
+    const today = day(now());
+    const readRows = async () => currentPeriods(await store().list(bound.scope, { accountId }, null, { all: true }))
+      .filter(row => row.period < today.slice(0, 7)).reverse();
+    const version = rows => hash(rows.map(row => [row._id, row.contentHash, row.stateVersion, Boolean(row.state.needsReview)]));
+    const current = await readRows(), revision = version(current);
+    const review = current.findIndex(row => row.state.needsReview);
+    const rows = review < 0 ? current : current.slice(0, review);
+    check(frozen.packages.every((ref, i) => rows[i]?._id === ref.id && rows[i].contentHash === ref.contentHash &&
+      rows[i].period === ref.period), 'Cash statement chain no longer agrees with the adopted history.', 409);
+    const activity = await independentActivity(bound, frozen);
+    check(activity, 'Bank activity evidence unavailable.', 409);
+    const { ledger, manifests } = await validateRetainedChain(bound, accountId, rows);
+    const tail = rows.at(-1);
+    const fresh = await bind(user);
+    check(sameScope(fresh.scope, bound.scope) && version(await readRows()) === revision &&
+      hash(await independentActivity(bound, frozen)) === hash(activity) && today === day(now()),
+      'Cash evidence changed. Refresh before comparing.', 409, 'BANKING_ACTIVITY_CHANGED');
+    return require('./bank-cash-position').cashPosition({
+      ledger, outstanding: manifests.get(tail._id).outstandingItems, events: activity.events,
+      through: periodEnd(tail.period), adopted: day(frozen.adoption.at), today,
+      reviewPeriod: current[review]?.period || null,
+    });
   }
   async function ledgerBaseline(user, accountId, throughPeriod) {
     return (await prepareLedgerBaseline(user,accountId,throughPeriod)).ledger;
@@ -717,6 +749,6 @@ function createBankingWorkspaceService(dependencies = {}) {
   }
   async function detail(user, packageId) { return view(await load(await bind(user), packageId)); }
   async function download(user, packageId, fileId) { const row = await load(await bind(user), packageId), file = row.snapshot.files.find(f => f.fileId === fileId); check(file, 'Package file not found.', 404); return { fileId: file.fileId, kind: file.kind, sha256: file.sha256, bytes: await artifact({ path: file.path, sha256: file.sha256 }, { ...await bind(user), accountId: row.accountId }) }; }
-  return { monthlyStatements,issueMonthlyStatements,downloadMonthlyStatement,currentFeeds,publishCurrentFeed,publishCumulativeFeed,downloadCurrentFeed,originPolicy, configureOriginPolicy, processOriginDue, addOriginAdvice, bookOriginEvent, list, detail, accounts, accountDetail, activity, recoverInstructions, settleInstructions, ledgerBaseline, adoptLedger, register, recordImport, recordRow, recordReconciliation, download };
+  return { monthlyStatements,issueMonthlyStatements,downloadMonthlyStatement,currentFeeds,publishCurrentFeed,publishCumulativeFeed,downloadCurrentFeed,originPolicy, configureOriginPolicy, processOriginDue, addOriginAdvice, bookOriginEvent, list, detail, accounts, accountDetail, activity, cashPosition, recoverInstructions, settleInstructions, ledgerBaseline, adoptLedger, register, recordImport, recordRow, recordReconciliation, download };
 }
 module.exports = { createBankingWorkspaceService, createMongoBankingStore, createArtifactReader, loadBankFeedActivity, hash, STRENGTHS };

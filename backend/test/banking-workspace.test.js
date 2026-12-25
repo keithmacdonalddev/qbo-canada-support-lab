@@ -757,3 +757,26 @@ test('a month reconciled from the register needs no CSV import; a first reconcil
   const next = await h.service.register(user, h.input({ period: '2026-12', events: [], rows: [], openingMinor: 5000, closingMinor: 5000 }));
   const zero = h.reconciliation(next); zero.openingMinor = 0; await assert.rejects(h.service.recordReconciliation(user, next.id, zero), /exact statement balances/);
 });
+
+test('cash evidence is read-only, uses the authenticated account and rejects a revised history', async () => {
+  const h = fixture(), pkg = await evidencedBaseline(h);
+  h.store.listInstructionActivity = async () => ({ rows: [], revisions: [] });
+  await assert.rejects(h.service.cashPosition(user, '60'), /adopted/);
+  const p = await h.service.ledgerBaseline(user, '60', '2026-10');
+  await h.service.adoptLedger(user, '60', { throughPeriod: '2026-10', baselineHash: p.contentHash, packageIds: [pkg.id] });
+  const before = clone([...h.events]);
+  await assert.rejects(h.service.cashPosition({ ...user, expectedBankScope: { ...scope, realmId: 'other' } }, '60'), { code: 'BANKING_SCOPE_BOUNDARY' });
+  const result = await h.service.cashPosition({ ...user, expectedBankScope: scope }, '60');
+  assert.equal(result.partialEvidence.closingMinor, p.packages[0].closingMinor);
+  assert.deepEqual([...h.events], before);
+  const list = h.store.list;
+  let calls = 0;
+  h.store.list = async (...args) => {
+    const rows = await list(...args);
+    if (++calls === 2) rows[0].stateVersion++;
+    return rows;
+  };
+  await assert.rejects(h.service.cashPosition(user, '60'), { code: 'BANKING_ACTIVITY_CHANGED' });
+  h.packages.get(pkg.id).state.needsReview = true;
+  await assert.rejects(h.service.cashPosition(user, '60'), /adopted history/);
+});

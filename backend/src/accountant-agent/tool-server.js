@@ -6,14 +6,16 @@ const crypto = require('node:crypto');
 const { redactLogSecrets } = require('../modules/log-diagnostic');
 const MAX = 40 * 1024 * 1024;
 // Simulated bank methods it may use. Setup and evidence bookkeeping of the old operator are left out.
-const BANK = ['accounts', 'accountDetail', 'activity', 'currentFeeds', 'publishCurrentFeed', 'publishCumulativeFeed', 'monthlyStatements', 'issueMonthlyStatements', 'originPolicy', 'configureOriginPolicy', 'addOriginAdvice', 'list', 'detail'];
+const BANK = ['accounts', 'accountDetail', 'activity', 'cashPosition', 'currentFeeds', 'publishCurrentFeed', 'publishCumulativeFeed', 'monthlyStatements', 'issueMonthlyStatements', 'originPolicy', 'configureOriginPolicy', 'addOriginAdvice', 'list', 'detail'];
 // Accounts whose activity starts at the bank and reaches QuickBooks through feed files.
 const BOOK = ['openAccount', 'addLines', 'removeLines', 'lines', 'months', 'checkBooks'], BOOK_FILES = ['feedFile', 'statement'];
 const BANK_FILES = ['downloadCurrentFeed', 'downloadMonthlyStatement', 'download'];
 const bad = message => Object.assign(new Error(message), { code: 'ACCOUNTANT_REQUEST', status: 400 });
 
-function createToolServer({ broker, browser, bank, book, bankUser, linkedBankEvents = async () => new Map(), onNext = () => {}, turnId = () => null, asOwner = work => work() }) {
+function createToolServer({ delegate, reports, signOff, broker, browser, bank, book, bankUser, linkedBankEvents = async () => new Map(), onNext = () => {}, turnId = () => null, asOwner = work => work() }) {
   let key = null, server = null, port = null;
+  let consultation;
+  function shut() { key = null; consultation?.abort(); }
   async function bankCall(method, ...args) {
     if (BOOK.includes(method)) return book()[method](...args);
     if (BOOK_FILES.includes(method)) { const file = await book()[method](...args); return { name: file.name, type: file.type, base64: file.bytes.toString('base64') }; }
@@ -42,6 +44,15 @@ function createToolServer({ broker, browser, bank, book, bankUser, linkedBankEve
     changes: options => broker.changes(options || {}),
     settle: (name, outcome) => broker.settle(name, outcome || {}),
     bank: bankCall,
+    reports: after => reports(after),
+    signOff: (id, decisions) => signOff(id, decisions),
+    delegate: async (role, input) => {
+      if (!key || JSON.stringify([role, input]).includes(key)) throw bad('Keep session credentials out of assignments.');
+      if (consultation) throw bad('A specialist is already working. Continue independently.');
+      consultation = new AbortController();
+      try { return await delegate(role, input, consultation.signal); }
+      finally { consultation = null; }
+    },
     browser: async (first, ...rest) => {
       if (first === 'start') return browser.start();
       if (first === 'stop') return browser.stop();
@@ -81,9 +92,9 @@ function createToolServer({ broker, browser, bank, book, bankUser, linkedBankEve
       server.unref(); port = server.address().port;
       return port;
     },
-    open() { key = crypto.randomBytes(32).toString('hex'); return { ACCOUNTANT_PORT: String(port), ACCOUNTANT_KEY: key }; },
-    shut() { key = null; },
-    close() { key = null; server?.close(); server?.closeAllConnections?.(); server = null; },
+    open() { shut(); key = crypto.randomBytes(32).toString('hex'); return { ACCOUNTANT_PORT: String(port), ACCOUNTANT_KEY: key }; },
+    shut,
+    close() { shut(); server?.close(); server?.closeAllConnections?.(); server = null; },
   };
 }
 module.exports = { createToolServer };

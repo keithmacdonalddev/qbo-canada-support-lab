@@ -6,6 +6,14 @@ The accountant is a real coding-agent session run by the backend. Its main model
 
 Shell and scripts, its own folder and notes (`%LOCALAPPDATA%/TestDataLab/accountant`, or `ACCOUNTANT_HOME`), web lookups, direct QuickBooks reads and writes through `tools/qbo.cjs`, the simulated bank, and the dedicated signed-in QuickBooks browser. It drives that browser itself; no other model is involved.
 
+## The chief accountant and on-demand skills
+
+The chief owns the books. Its standing instructions identify the decision and point to a short reference for that job. The app refreshes the helper and references before each working session. Notes and conversation remain the chief's memory.
+
+- For payment decisions, `bank('cashPosition', accountId)` verifies the retained chain against the adopted bank account and compares the latest completed statement with subsequent recorded activity. It reserves unresolved withdrawals, excludes expected deposits and reports gaps. Partial evidence always has a null available balance. No read changes a baseline or starts a payment. See [the payment skill](../../backend/src/accountant-agent/reference/cash-for-payments.md).
+- For an independent challenge or a complex draft, the chief can use [the delegation skill](../../backend/src/accountant-agent/reference/delegation.md). `delegate` consults a reviewer or bookkeeper on the supplied brief through the configured Claude plan. The specialist runs once in a temporary folder without helper credentials, tools, browser or MCP servers. It cannot inspect omitted evidence. Its report is a proposal in the conversation. The chief checks sources and records per-item decisions with `signOff`. Deferred items return via `reports`. Decisions do not execute a change.
+- The app runs one consultation at a time, up to three per working session for the two roles and a follow-up, with a 90-second timeout per call. It honors the Claude reserve and can continue alone when the plan or provider is unavailable. No second scheduler runs.
+
 ## Rules enforced in `qbo-broker.js`
 
 1. Right company, checked on every request. In the browser, a click or entry on a QuickBooks page needs the page to name the right company.

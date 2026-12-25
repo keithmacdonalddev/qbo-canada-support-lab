@@ -5,6 +5,7 @@ const crypto = require('node:crypto');
 const path = require('node:path');
 const { EventEmitter } = require('node:events');
 const { redactLogSecrets } = require('../modules/log-diagnostic');
+const specialists = require('./specialists');
 const { runAsActor } = require('../modules/actor-context');
 
 const ROOT = path.resolve(__dirname, '../../..');
@@ -172,6 +173,66 @@ function createAccountantService(options = {}) {
   }
 
   const book = () => bankBook ||= require('./bank-book').createBankBook({ scope: () => ({ environment: agent.environment, realmId: agent.realmId }), broker: broker && { get: path => broker.get(path), report: (name, params) => broker.report(name, params), query: text => broker.query(text), adopt: input => broker.adopt(input) } });
+  const reportScope = () => ({ agentId: agent._id, 'specialist.ownerId': String(agent.ownerId), 'specialist.open': true });
+  const plain = text => text.replace(/[\r\n]+/g, ' ').replace(/[\\*_[\]<>~|`]/g, '\\$&');
+  const summaryOf = row => {
+    const { role, period, asOf, items, missing, decisions } = row.specialist;
+    return { id: row._id, seq: row.seq, role, period, asOf, items, missing, decisions, status: 'proposal' };
+  };
+  async function reports(after = 0) {
+    if (!Number.isSafeInteger(after) || after < 0) throw specialists.unavailable('Invalid report cursor.');
+    const rows = await Messages.find({ ...reportScope(), seq: { $gt: after } }).sort({ seq: 1 }).limit(5).lean();
+    return rows.map(summaryOf);
+  }
+  async function delegate(role, input, signal) {
+    const task = context.getStore();
+    const choice = choices().find(c => c.engine === 'claude' && MODELS.includes(c.model));
+    if (!choice || downUntil('claude') || planHold('claude') || task.wrapUp || task.planFull || (task.consults || 0) >= 3)
+      throw specialists.unavailable('No specialist allowance available.');
+    task.consults = (task.consults || 0) + 1;
+    const result = await (options.consult || specialists.consult)({
+      role, input, signal, model: choice.model, effort: choice.effort,
+      onUsage: info => noteUsage('claude', info),
+    });
+    const heading = role === 'reviewer' ? 'Business review and action report' : 'Bookkeeper draft';
+    const text = ['**' + heading + '** · ' + plain(result.period) + ' · evidence as of ' + plain(result.asOf),
+      'Proposal for the chief accountant to verify and decide.',
+      ...result.items.map((item, i) => '**' + (i + 1) + '. ' + plain(item.finding) + '**\n\n' +
+        plain(item.evidence) + '\n\n' + plain(item.action) + '\n\nCheck — ' + plain(item.verify)),
+      '**Evidence gaps** — ' + plain(result.missing)].join('\n\n');
+    return inOrder(async () => {
+      await authorize();
+      if (signal.aborted) throw unavailable();
+      const specialist = { ...result, open: true, ownerId: String(agent.ownerId), decisions: [] };
+      return summaryOf(await insert('accountant', text, { specialist }));
+    });
+  }
+  async function signOff(id, decisions) {
+    return inOrder(async () => {
+      if (typeof id !== 'string' || !Array.isArray(decisions)) throw specialists.unavailable('Supply a report ID and decisions.');
+      const filter = { ...reportScope(), _id: id };
+      const row = await Messages.findOne({ ...filter, 'specialist.open': { $in: [true, false] } }).lean();
+      if (!row || decisions.length !== row.specialist.items.length) throw specialists.unavailable('Check open reports and decide each item.');
+      const checked = decisions.map((d, i) => {
+        if (d?.item !== i + 1 || !['accept', 'reject', 'defer'].includes(d.decision))
+          throw specialists.unavailable('Number each decision in order and use accept, reject or defer.');
+        return { item: d.item, decision: d.decision, reason: specialists.field(d.reason), followUp: specialists.field(d.followUp) };
+      });
+      const prior = row.specialist.decisions;
+      if (JSON.stringify(checked) === JSON.stringify(prior)) return { id, open: row.specialist.open };
+      if (prior.some((d, i) => d.decision !== 'defer' && JSON.stringify(d) !== JSON.stringify(checked[i])))
+        throw specialists.unavailable('Preserve decisions and references for completed items.');
+      const open = checked.some(d => d.decision === 'defer');
+      const text = row.text + '\n\n**Chief accountant’s decisions** · ' + clock(now()) + '\n\n' +
+        checked.map(d => d.item + '. **' + d.decision + '** — ' + plain(d.reason) + ' ' + plain(d.followUp)).join('\n\n');
+      await authorize();
+      const updated = await Messages.findOneAndUpdate(filter, { $set: { text, 'specialist.decisions': checked, 'specialist.open': open } }, { new: true }).lean();
+      if (!updated) throw unavailable();
+      emit('message', view(updated));
+      return { id, open };
+    });
+  }
+
   async function setUp() {
     const describe = () => ({ environment: agent.environment, realmId: agent.realmId, ownerId: agent.ownerId, connectionId: agent.connectionId, stoppedAt: agent.stoppedAt });
     bankLink = options.bankLink || require('./bank-link').createBankLink();
@@ -179,8 +240,9 @@ function createAccountantService(options = {}) {
     bankBook = null;
     browser = options.browser || require('./browser').createBrowser({ cwd: require('./workspace').defaultHome(), realmId: agent.realmId, environment: agent.environment, authorize });
     tools = options.tools || require('./tool-server').createToolServer({
-      broker, browser, bank: () => bankService ||= require('../modules/banking-workspace-service').createBankingWorkspaceService(), book,
-      bankUser: () => ({ id: agent.ownerId, actorId: agent.ownerId, role: 'supervisor' }),
+      delegate, reports, signOff, broker, browser, bank: () => bankService ||= require('../modules/banking-workspace-service').createBankingWorkspaceService(), book,
+      bankUser: () => ({ id: agent.ownerId, actorId: agent.ownerId, role: 'supervisor',
+        expectedBankScope: { environment: agent.environment, realmId: agent.realmId, connectionId: agent.connectionId } }),
       linkedBankEvents: async () => new Map((await require('../models/AccountantChange').find({ environment: agent.environment, realmId: agent.realmId, status: 'saved', bankEventId: { $ne: null } }).lean()).map(row => [row.bankEventId, { qboEntity: row.entity, qboId: row.qboId }])),
       onNext: choice => { if (run) run.next = choice; }, turnId: () => run?.id || null, asOwner: inTurn,
     });
@@ -312,7 +374,7 @@ function createAccountantService(options = {}) {
     return '[' + clock(now()) + '] ' + (kind === 'asked' ? 'The owner pressed "Work now": carry on running the business.' : 'No new message from the owner. Carry on running the business.') + why + (agent.next?.stopped ? ' The owner stopped your last piece of work, so do not take that one up again unless they ask.' : '');
   }
   async function recap(first) {
-    const rows = await Messages.find({ agentId: agent._id, kind: { $in: ['owner', 'accountant'] }, delivered: { $ne: false } }).sort({ seq: -1 }).limit(24).lean();
+    const rows = await Messages.find({ agentId: agent._id, kind: { $in: ['owner', 'accountant'] }, 'specialist.role': null, delivered: { $ne: false } }).sort({ seq: -1 }).limit(24).lean();
     if (!rows.length) return '';
     // The owner's latest words in full: the one taking over may have to finish them.
     let room = 60000;
@@ -331,6 +393,8 @@ function createAccountantService(options = {}) {
       const { home, promptFile } = await (options.prepareWorkspace || require('./workspace').prepareWorkspace)({ instructions: require('./instructions').buildInstructions({ companyName, root: ROOT, standing: agent.instructions }), handover });
       const fresh = sessionId ? null : crypto.randomUUID();
       let intro = agent.lastEngine && agent.lastEngine !== engine ? await recap('Another model did your work since your last session, with the same notes and tools.') : fresh ? await recap('Your earlier session is no longer available.') : '';
+      if (await Messages.findOne(reportScope()).select('_id').lean())
+        intro += 'Specialist proposals need your judgment. Read reference/delegation.md and qbo.reports(). Follow up on deferred items when due.\n\n';
       const why = agent.next?.why || '';
       const opening = wakeText(kind);
       if (sessionId && (known(engine).standing ?? standing) !== standing) intro += 'The owner changed their standing instructions. They are now:\n\n' + (standing || '(none)') + '\n\n---\n\n';

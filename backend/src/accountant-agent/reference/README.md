@@ -2,6 +2,8 @@
 
 Open a file when the work calls for it. Balances, IDs, settings and statuses are not recorded here: read them live.
 
+- [delegation.md](delegation.md) for a critical business review, a complex bookkeeping draft, or pending sign-off.
+- [cash-for-payments.md](cash-for-payments.md) before committing cash, including payment runs and transfers.
 - [records-api.md](records-api.md): before writing anything unfamiliar (helper use, links between records, updates, voids, faults).
 - [sales-and-receivables.md](sales-and-receivables.md): estimates, invoices, receipts, payments, credits, refunds, renewals and collections.
 - [purchases-and-payables.md](purchases-and-payables.md): purchase orders, bills, expenses, supplier credits and payment runs.
