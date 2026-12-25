@@ -39,12 +39,12 @@ function faultOf(payload) {
   };
 }
 // The saved record inside a reply, whatever QuickBooks called it.
-function recordIn(entity, payload) {
+function recordIn(entity, payload, allowTaxCode = true) {
   if (!payload) return null;
   const wanted = (REPLY_NAMES[entity.toLowerCase()] || entity.split('/').pop()).toLowerCase();
   const hit = Object.entries(payload).find(([key, value]) => key.toLowerCase() === wanted && isPlain(value));
   if (hit) return hit[1];
-  return payload.TaxCodeId ? { ...payload, Id: String(payload.TaxCodeId) } : null;
+  return allowTaxCode && payload.TaxCodeId ? { ...payload, Id: String(payload.TaxCodeId) } : null;
 }
 function summarize(entity, record) {
   if (!record) return entity;
@@ -96,6 +96,14 @@ function createQboBroker({
     const keys = Object.keys(payload).filter(key => key !== 'time');
     return keys.length === 1 && isPlain(payload[keys[0]]) ? payload[keys[0]] : payload;
   }
+  async function byId(entity, id) {
+    const payload = await read(entity.toLowerCase() + '/' + id);
+    const record = recordIn(entity, payload, false);
+    if (!['string', 'number'].includes(typeof record?.Id) || String(record.Id) !== id) {
+      throw fail('QuickBooks did not confirm the requested record type and Id.', 'ACCOUNTANT_NOT_FOUND', 404);
+    }
+    return record;
+  }
   async function query(text) {
     if (typeof text !== 'string' || !/^\s*select\s/i.test(text)) throw fail('A query starts with "select".');
     const reply = (await read('query?query=' + encodeURIComponent(text.trim()))).QueryResponse || {};
@@ -132,7 +140,7 @@ function createQboBroker({
     const path = input.entity.toLowerCase();
     if (input.op === 'create') return { endpoint: path, body: input.body, before: null };
     const { realmId } = agent();
-    const before = await get(path === 'preferences' ? path : path === 'companyinfo' ? 'companyinfo/' + realmId : path + '/' + input.id);
+    const before = await (path === 'preferences' ? get(path) : path === 'companyinfo' ? get('companyinfo/' + realmId) : byId(input.entity, input.id));
     if (before?.SyncToken === undefined) throw fail('QuickBooks did not return that record, so nothing was changed.', 'ACCOUNTANT_NOT_FOUND', 404);
     const identity = { Id: String(before.Id ?? input.id), SyncToken: String(input.body.SyncToken ?? before.SyncToken) };
     if (input.op === 'update') return { endpoint: path, body: { sparse: true, ...input.body, ...identity }, before };
@@ -163,7 +171,7 @@ function createQboBroker({
       }
       const fields = { connectionId: scope.connectionId, ownerId, reason: input.reason, op: input.op, entity: input.entity, input: input.body, inputHash, allowRepeat: input.allowRepeat, bankEventId: input.bankEventId, status: 'preparing', error: null, httpStatus: null, intuitTid: null, turnId, at: new Date(now()), summary: summarize(input.entity, input.body) };
       if (!row) row = (await Changes.create({ _id: id, environment: scope.environment, realmId: scope.realmId, key: input.key, ...fields })).toObject();
-      else row = await Changes.findOneAndUpdate({ _id: id }, { $set: { ...fields, sends: 0, requestId: null, body: null, endpoint: null }, $inc: { attempt: 1 }, $push: { history: { at: row.at, status: row.status, error: row.error, inputHash: row.inputHash } } }, { new: true }).lean();
+      else row = await Changes.findOneAndUpdate({ _id: id }, { $set: { ...fields, sends: 0, sentAt: null, requestId: null, body: null, endpoint: null }, $inc: { attempt: 1 }, $push: { history: { at: row.at, status: row.status, error: row.error, inputHash: row.inputHash } } }, { new: true }).lean();
       if (input.op === 'create' && !input.allowRepeat) {
         const twin = await Changes.findOne({ environment: scope.environment, realmId: scope.realmId, inputHash, op: 'create', _id: { $ne: id }, status: { $in: ['preparing', 'sending', 'saved', 'unknown'] }, at: { $gte: new Date(now() - DAY) } }).lean();
         if (twin) row = await set(id, { status: 'refused', error: 'The same ' + input.entity + ' was already sent today with key "' + twin.key + '" (' + twin.status + (twin.qboId ? ', Id ' + twin.qboId : '') + '). If a second identical one is really intended, send it again with allowRepeat: true.' });
@@ -172,10 +180,25 @@ function createQboBroker({
     });
   }
 
+  // at belongs to the original attempt. sentAt changes on every delivery and must
+  // never extend the window, even if the process restarts between deliveries.
+  const expired = Symbol('expired');
+  function withinWindow(row, time) {
+    const start = row.at instanceof Date ? row.at.getTime() : NaN;
+    const last = row.sentAt instanceof Date ? row.sentAt.getTime() : NaN;
+    return start <= last && last <= time && time - start < REPLAY_WITHIN;
+  }
+  const delivery = row => ({ _id: row._id, status: row.status, attempt: row.attempt, requestId: row.requestId, sends: row.sends });
+  const unresolved = async row => await Changes.findOneAndUpdate(delivery(row), {
+    $set: { status: 'unknown', error: 'The original request cannot be safely repeated. Check QuickBooks for the record, then settle this key.' },
+  }, { new: true }).lean() || Changes.findById(row._id).lean();
+
   async function transmit(row, client, scope, upload) {
     const url = client.apiBase + '/' + row.endpoint + (row.endpoint.includes('?') ? '&' : '?') + MINOR + '&requestid=' + row.requestId;
     await client.ensureFreshToken();
     return slot({ environment: scope.environment, realmId: scope.realmId }, () => caller(async () => {
+      // Token refresh and the company request queue can both cross the deadline.
+      if (!withinWindow(row, now())) return expired;
       const kind = client._meterRequest?.('POST', row.endpoint, 'attempts', undefined, 'accountant-agent');
       const response = upload
         ? await upload(url, client)
@@ -187,14 +210,18 @@ function createQboBroker({
 
   // Send, and repeat only the identical request, until QuickBooks gives a definite answer.
   async function send(row, upload = null) {
+    if (!['preparing', 'sending', 'unknown'].includes(row.status)) return row;
     let unanswered = row.sends > 0, refreshed = false, throttled = 0;
     for (let attempt = 0; attempt < 8; attempt++) {
       const { client, scope } = await company();
-      const next = await Changes.findOneAndUpdate({ _id: row._id, status: { $ne: 'saved' } }, { $set: { status: 'sending', sentAt: new Date(now()) }, $inc: { sends: 1 } }, { new: true }).lean();
+      const time = now();
+      if (row.status !== 'preparing' && (!withinWindow(row, time) || !row.endpoint || !row.requestId || (!upload && !row.body))) return unresolved(row);
+      const next = await Changes.findOneAndUpdate(delivery(row), { $set: { status: 'sending', sentAt: new Date(time) }, $inc: { sends: 1 } }, { new: true }).lean();
       if (!next) return Changes.findById(row._id).lean();
       row = next;
       let response, lost = null;
       try { response = await transmit(row, client, scope, upload); } catch (error) { lost = error; }
+      if (response === expired) return unresolved(row);
       const status = Number(response?.status) || null, payload = payloadOf(response), fault = faultOf(payload);
       const headers = response?.headers || {}, tid = client._extractIntuitTid?.(headers, response?.intuit_tid) || null;
       if (!lost && status === 401 && !refreshed) { refreshed = true; await client.ensureFreshToken({ force: true }); continue; }
@@ -236,14 +263,21 @@ function createQboBroker({
     if (row.status === 'refused') return result(row);
     if (!fresh) {
       if (row.op === 'attach') return result({ ...row, status: 'unknown', error: 'This upload got no answer. Query Attachable for the file name, then settle this key.' });
-      if (now() - new Date(row.sentAt || row.at).getTime() > REPLAY_WITHIN) return result({ ...row, status: 'unknown', error: 'This request was sent long ago without an answer. Look in QuickBooks for the record, then settle this key.' });
       return result(await send(row, upload));
     }
     try {
       const built = input.op === 'attach' ? { endpoint: 'upload', body: null, before: null } : await build(input);
-      row = await set(row._id, { endpoint: built.endpoint, body: built.body === null ? null : JSON.stringify(built.body), before: built.before, requestId: row._id.slice(0, 40) + '-' + row.attempt });
+      const prepared = await Changes.findOneAndUpdate(delivery(row), { $set: {
+        endpoint: built.endpoint, body: built.body === null ? null : JSON.stringify(built.body),
+        before: built.before, requestId: row._id.slice(0, 40) + '-' + row.attempt,
+      } }, { new: true }).lean();
+      if (!prepared) return result(await Changes.findById(row._id).lean(), true);
+      row = prepared;
     } catch (error) {
-      return result(await set(row._id, { status: 'refused', error: 'Nothing was sent. ' + redactLogSecrets(error.message).slice(0, 800) }));
+      const refused = await Changes.findOneAndUpdate(delivery(row), { $set: {
+        status: 'refused', error: 'Nothing was sent. ' + redactLogSecrets(error.message).slice(0, 800),
+      } }, { new: true }).lean();
+      return result(refused || await Changes.findById(row._id).lean());
     }
     return result(await send(row, upload));
   }
@@ -283,13 +317,15 @@ function createQboBroker({
     const row = await Changes.findById(idFor(String(key || ''))).lean();
     if (!row) throw fail('No change has that key.', 'ACCOUNTANT_NOT_FOUND', 404);
     if (row.status !== 'unknown') return result(row);
+    if (typeof notSaved !== 'boolean' || (notSaved && id !== null)) throw fail('Give either the confirmed Id or notSaved: true, never both.');
     if (notSaved) return result(await set(row._id, { status: 'refused', error: 'Checked in QuickBooks: it was not saved.' }));
-    const target = String(id || '');
+    const target = ['string', 'number'].includes(typeof id) ? String(id) : '';
     if (!/^\d{1,30}$/.test(target)) throw fail('Say what you found: the Id if the change is there, or notSaved: true.');
     const own = row.op === 'create' || row.op === 'attach' ? null : JSON.parse(row.body || '{}').Id;
     if (own && own !== target) throw fail('This change was to ' + row.entity + ' ' + own + '.');
     if (row.op === 'delete') return result(await saved(row, { Id: target, status: 'Deleted' }, null, null));
-    return result(await saved(row, await get(row.entity.toLowerCase() + '/' + target), null, null));
+    const record = await byId(row.entity, target);
+    return result(await saved(row, record, null, null));
   }
 
   // A record QuickBooks made on its own screen, found afterwards. It goes in the log like any other
@@ -343,7 +379,7 @@ function createQboBroker({
     for (const { _id } of open) await alone(_id, async () => {
       const row = await Changes.findById(_id).lean();
       if (row.status !== 'sending') return; // the accountant already repeated it
-      if (row.op === 'attach' || !row.body || !row.requestId || now() - new Date(row.sentAt || row.at).getTime() > REPLAY_WITHIN) await set(row._id, { status: 'unknown', error: 'The app stopped before QuickBooks answered. Look for the record, then settle this key.' });
+      if (row.op === 'attach') await unresolved(row);
       else await send(row).catch(() => set(row._id, { status: 'unknown', error: 'The app stopped before QuickBooks answered. Send the same key again to finish it.' }));
     });
     return open.length;

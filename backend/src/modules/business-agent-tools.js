@@ -191,7 +191,8 @@ function createBusinessAgentTools({row,role='accountant',passId,attemptId=null,s
     }else if(name==='getObligations'){
       const today=businessDate(new Date(now())),entity=input.area==='receivables'?'Invoice':'Bill';
       const rows=await store.models.Records.find({...scope,entity,deleted:false,'summary.balanceCents':{$gt:0},...(input.overdueOnly?{'summary.dueDate':{$lt:today}}:{})}).select('entity qboId summary lastObservedAt').sort({'summary.dueDate':1,_id:1}).limit(input.limit||20).maxTimeMS(3000).lean();
-      result={success:true,data:{asOf:row.syncView?.lastSuccessAt||null,provisional:row.syncView?.status!=='current',records:rows.map(item=>({entity:item.entity,id:item.qboId,...item.summary,observedAt:item.lastObservedAt})),mayHaveMore:rows.length===(input.limit||20)}};
+      const sync=require('./business-agent-service').publicSync(row,now()),source=sync.sources.find(item=>item.entity===entity);
+      result={success:true,data:{asOf:source?.lastSuccessAt||null,provisional:sync.status!=='current'||source?.status!=='current',records:rows.map(item=>({entity:item.entity,id:item.qboId,...item.summary,observedAt:item.lastObservedAt})),mayHaveMore:rows.length===(input.limit||20)}};
     }else if(name==='inspectBlocker'){
       await access.authorize(scope,'operations.read',{signal});
       result=await require('./business-blocker-inspection').createBlockerInspection({models:store.models,scope,signal,now})(input.operationId);
