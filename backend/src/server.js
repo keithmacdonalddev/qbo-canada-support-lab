@@ -57,6 +57,7 @@ async function start({
   maintenance = runMaintenance,
   makeApp = createApp,
   workers = loadWorkers,
+  meter = require('./modules/qbo-request-meter').getQboRequestMeter,
 } = {}) {
   validate();
   // Keep the same socket throughout startup and normal operation. A second
@@ -91,7 +92,21 @@ async function start({
     // Hold the port during supervised reload until dispatched jobs have recorded
     // their outcomes. The ordinary HTTP close path shares the same cleanup.
     let draining;
-    server.drainWorkers = () => draining ||= Promise.allSettled(closeWorkers.map(async close => close()));
+    server.drainWorkers = () => draining ||= (async () => {
+      const results = await Promise.allSettled(closeWorkers.map(async close => close()));
+      // The meter batches in memory. Flush only after every producer drains.
+      // Do not retry an increment after an ambiguous storage acknowledgement.
+      try {
+        const usage = meter();
+        usage.close();
+        try { if (usage.pendingSize()) await usage.flush(); } finally { usage.close(); }
+        if (usage.pendingSize()) throw new Error('QuickBooks usage still pending at shutdown');
+      } catch (reason) {
+        console.error('[shutdown] Could not persist all metered request counts');
+        results.push({ status: 'rejected', reason });
+      }
+      return results;
+    })();
     server.workersClosed = new Promise(resolve => {
       server.once('close', () => resolve(server.drainWorkers()));
     });

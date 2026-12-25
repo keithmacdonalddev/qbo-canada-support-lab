@@ -604,3 +604,19 @@ test('an interrupted edit or void requires a newer version proving the requested
     assert.equal(f.sent.length, 1);
   }
 });
+
+test('a void must advance both the pre-read version and the version sent', async () => {
+  const prior = invoice().json;
+  const unchanged = { Invoice: { Id: '501', PrivateNote: 'Voided', TotalAmt: 0, SyncToken: '3' } };
+  const records = { 'invoice/501': prior };
+  const f = broker({ records, answers: [{ json: unchanged }] });
+  const request = input({ op: 'void', id: '501', body: { SyncToken: '3' } });
+  assert.equal((await f.api.write(request)).status, 'unknown');
+  records['invoice/501'] = unchanged;
+  await assert.rejects(f.api.settle(request.key, { id: '501' }), /did not confirm/);
+  records['invoice/501'] = { Invoice: { ...unchanged.Invoice, SyncToken: ['4'] } };
+  await assert.rejects(f.api.settle(request.key, { id: '501' }), /did not confirm/);
+  records['invoice/501'] = { Invoice: { ...unchanged.Invoice, SyncToken: '4' } };
+  assert.equal((await f.api.settle(request.key, { id: '501' })).status, 'saved');
+  assert.equal(f.sent.length, 1);
+});

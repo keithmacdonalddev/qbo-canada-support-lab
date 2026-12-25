@@ -61,10 +61,13 @@ function confirms(row, record) {
     // Looking up the same Id proves identity only. Confirm the new version
     // and the operation itself before closing an interrupted edit.
     const { matchesVoid, matchesRequest } = require('../modules/general-write-recovery');
-    if (row.op === 'void') return matchesVoid({ payload, before: row.before }, record);
     const versions = [row.before?.SyncToken, payload.SyncToken, record.SyncToken];
-    return row.op === 'update' && versions.every(value => /^(0|[1-9]\d{0,63})$/.test(String(value))) &&
-      BigInt(record.SyncToken) > BigInt(payload.SyncToken) && BigInt(record.SyncToken) > BigInt(row.before.SyncToken) &&
+    const validVersion = value => typeof value === 'string'
+      ? /^(0|[1-9]\d{0,63})$/.test(value) : Number.isSafeInteger(value) && value >= 0;
+    if (!versions.every(validVersion) ||
+        BigInt(record.SyncToken) <= BigInt(payload.SyncToken) || BigInt(record.SyncToken) <= BigInt(row.before.SyncToken)) return false;
+    if (row.op === 'void') return matchesVoid({ payload, before: row.before }, record);
+    return row.op === 'update' &&
       Object.keys(payload).some(key => !['Id', 'SyncToken', 'sparse'].includes(key)) &&
       matchesRequest(payload, record, row.entity);
   } catch { return false; }

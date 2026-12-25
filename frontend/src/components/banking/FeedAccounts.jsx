@@ -29,7 +29,21 @@ function proofDetail(month) {
   return differences.length ? differences.join(' · ') : !month.statement ? 'Waiting for the statement.' : null
 }
 
+function reconciliationSummary(account) {
+  if (!account.lines) return 'No bank activity'
+  if (!account.monthsReconciled && ['unchecked', 'legacy', 'stale', 'unavailable'].includes(account.proofStatus)) {
+    return 'Reconciliation not verified'
+  }
+  return account.monthsReconciled + ' of ' + account.months + ' months reconciled'
+}
+
 function Progress({ account }) {
+  if (!account.inQuickBooks && ['unchecked', 'legacy', 'stale', 'unavailable'].includes(account.proofStatus)) {
+    return <div className="bank-feed-progress">
+      <span>{count(account.lines)} lines at the bank</span>
+      {account.lines > 0 && <span className="bank-caution">{proofLabel[account.proofStatus]} · QuickBooks counts await a ledger check.</span>}
+    </div>
+  }
   const share = (n) => (account.lines ? Math.min(100, (n / account.lines) * 100) : 0)
   return <div className="bank-feed-progress">
     {account.proofStatus === 'mismatch' && <span className="bank-caution">Ledger mismatch. Check the affected months before relying on these balances.</span>}
@@ -49,7 +63,7 @@ export default function FeedAccounts({ refresh, onOpen }) {
     <div className="bank-account-grid">{data.map((a) => <button type="button" className="bank-account-card" key={a.accountId} onClick={() => onOpen(a.accountId)}>
       <span className="bank-card-top">{a.kind === 'card' ? <CreditCard size={20} aria-hidden="true" /> : <Landmark size={20} aria-hidden="true" />}<span>{a.kind === 'card' ? 'Credit card' : 'Bank account'} · {a.currency}</span><ArrowRight size={17} aria-hidden="true" /></span>
       <h2>{a.name}</h2><span className="bank-card-balance-label">{a.kind === 'card' ? 'Amount owed' : 'Balance'}</span><strong>{bankMoney(a.balanceMinor, a.currency)}</strong>
-      <span>Since {monthName(a.openedOn.slice(0, 7))} · {a.monthsReconciled} of {a.months} months reconciled</span>
+      <span>Since {monthName(a.openedOn.slice(0, 7))} · {reconciliationSummary(a)}</span>
       <span className="bank-card-footer"><Progress account={a} /></span>
     </button>)}</div>
   </section>
@@ -81,7 +95,7 @@ export function FeedAccount({ id, month, refresh, onMonth }) {
     } catch { setProblem('That file could not be downloaded. Try again.') }
   }
   return <>
-    <div className="bank-overview-heading"><h1>{account.name}</h1><p>{account.kind === 'card' ? 'Amount owed' : 'Balance'} {bankMoney(account.balanceMinor, account.currency)} · {account.monthsReconciled} of {account.months} months reconciled{account.booksCheckedAt ? ' · QuickBooks checked ' + new Date(account.booksCheckedAt).toLocaleString('en-CA', { dateStyle: 'medium', timeStyle: 'short' }) : ' · not checked in QuickBooks yet'}</p></div>
+    <div className="bank-overview-heading"><h1>{account.name}</h1><p>{account.kind === 'card' ? 'Amount owed' : 'Balance'} {bankMoney(account.balanceMinor, account.currency)} · {reconciliationSummary(account)}{account.booksCheckedAt ? ' · QuickBooks checked ' + new Date(account.booksCheckedAt).toLocaleString('en-CA', { dateStyle: 'medium', timeStyle: 'short' }) : ' · not checked in QuickBooks yet'}</p></div>
     <Progress account={account} />
     {problem && <p className="bank-caution" role="alert">{problem}</p>}
     <div className="bank-feed-detail">

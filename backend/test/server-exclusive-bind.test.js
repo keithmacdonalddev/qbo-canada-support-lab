@@ -167,3 +167,24 @@ test('idle reload respects a busy accountant and shares the eventual lease relea
   assert.deepEqual(accountant, { status: 'fulfilled', value: 'released' });
   assert.equal(calls.includes('close accountant'), false);
 });
+
+test('a clean shutdown waits for metered attempts recorded by draining workers', async () => {
+  for (const unavailable of [false, true]) {
+    const { server, workers, deps } = fixture();
+    let pending = 0, attempts = 0;
+    workers.businessAgent.drain = async () => { await Promise.resolve(); pending = 2; };
+    deps.meter = () => ({
+      pendingSize: () => pending,
+      close: () => {},
+      flush: async () => { attempts++; if (!unavailable) pending = 0; },
+    });
+    const started = start(deps);
+    server.emit('listening');
+    await started;
+    await server.drainWorkers();
+    server.close();
+    const results = await server.workersClosed;
+    assert.equal(attempts, 1, 'never repeat a possibly applied increment during shutdown');
+    assert.equal(results.some(row => row.status === 'rejected'), unavailable);
+  }
+});
