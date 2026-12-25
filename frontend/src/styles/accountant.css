@@ -58,11 +58,13 @@ summary.acc-step-line { cursor: pointer; } summary.acc-step-line:hover { color: 
 .acc-empty button { padding: 8px 14px; border: 1px solid var(--line-strong); border-radius: 8px; color: var(--ink); font-size: 14px; text-align: left; }
 .acc-empty button:hover { background: var(--sunken); }
 
-.acc-side { display: flex; flex-direction: column; gap: 24px; min-height: 0; padding: 16px 20px 20px; border-left: 1px solid var(--line); font-size: 13px; }
+.acc-side { overflow-y: auto; display: flex; flex-direction: column; gap: 24px; min-height: 0; padding: 16px 20px 20px; border-left: 1px solid var(--line); font-size: 13px; }
 .acc-side h2 { display: flex; justify-content: space-between; margin-bottom: 8px; font-size: 13px; font-weight: 600; }
 .acc-side h2 span { font-weight: 400; color: var(--ink-2); font-variant-numeric: tabular-nums; }
 .acc-quiet { color: var(--ink-3); font-size: 12px; }
-.acc-changes { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.acc-sync p { color: var(--ink-2); line-height: 1.5; }
+.acc-sync .acc-notice { color: var(--attention); }
+.acc-changes { flex: 1; min-height: 120px; display: flex; flex-direction: column; }
 .acc-changes ul { flex: 1; min-height: 0; overflow-y: auto; list-style: none; margin: 0 -8px; padding: 0; }
 .acc-changes li { display: flex; flex-direction: column; gap: 2px; padding: 8px; border-top: 1px solid var(--line); }
 .acc-changes li:first-child { border-top: 0; }

@@ -27,7 +27,7 @@ const PROBLEMS = {
 };
 const fail = (message, status = 400, code = 'ACCOUNTANT_REQUEST') => Object.assign(new Error(message), { status, code });
 const clip = (text, size = STEP_TEXT) => { const value = redactLogSecrets(text); return value.length > size ? value.slice(0, size) + '\n… (' + (value.length - size) + ' more characters)' : value; };
-const alive = pid => { try { process.kill(pid, 0); return true; } catch (error) { return error.code === 'EPERM'; } };
+const STALL_MS = 15 * MINUTE;
 const clock = at => new Date(at).toLocaleString('en-CA', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
 
 // One readable line per tool the accountant uses.
@@ -60,15 +60,32 @@ function createAccountantService(options = {}) {
   const Agents = options.Agents || require('../models/AccountantAgent'), Messages = options.Messages || require('../models/AccountantMessage');
   const now = options.now || (() => Date.now()), startSession = (engine, input) => (options.startSession || require('./engine-' + engine).startSession)(input), stopLeftover = options.stopLeftover || require('./engine-claude').stopLeftover;
   const events = new EventEmitter(); events.setMaxListeners(200);
-  const token = crypto.randomUUID();
+  let token, checkedAt = null, lastProgressAt = null, fault = false, disconnected = false, needsRecovery = true, recovering = null;
+  const startedAt = now();
+  let recoveryRetryAt = null, stopGeneration = 0, stopping = 0;
+  const stopFence = () => ({ stopThrough: agent.stopThrough ?? null, stoppedAt: agent.stoppedAt ?? null });
+  const context = new (require('node:async_hooks').AsyncLocalStorage)();
+  function owned() {
+    return { _id: agent._id, ownerId: agent.ownerId, realmId: agent.realmId, environment: agent.environment, 'lease.token': token, 'lease.expiresAt': { $gt: new Date(now()) } };
+  }
+  const unavailable = () => fail('This accountant session is no longer active.', 409, 'ACCOUNTANT_ELSEWHERE');
   let agent = null, leased = false, closed = false, timer = null, ticking = null, session = null, run = null, tools = null, broker = null, browser = null, bankLink = null, bankService = null, bankBook = null, lastCatchUp = 0, companyName = 'My Business', writing = Promise.resolve();
 
   const emit = (type, data) => events.emit('event', { type, data });
-  const update = async (set, extra = {}) => { agent = await Agents.findOneAndUpdate({ _id: agent._id }, { $set: set, ...extra }, { new: true }).lean(); return agent; };
+  async function update(set, extra = {}, guard = {}) {
+    if (!leased || closed) throw unavailable();
+    const owner = token;
+    const row = await Agents.findOneAndUpdate({ ...owned(), ...guard }, { $set: set, ...extra }, { new: true }).lean();
+    if (!row || owner !== token || !leased || closed) throw unavailable();
+    agent = row;
+    return row;
+  }
   // Saved in order, one at a time, so the conversation reads the way it happened.
   const inOrder = work => { const next = writing.then(work); writing = next.catch(error => console.error('[accountant] conversation:', error.message)); return next; };
   async function insert(kind, text, extra = {}) {
-    const { seq } = await Agents.findOneAndUpdate({ _id: agent._id }, { $inc: { seq: 1 } }, { new: true }).select('seq').lean();
+    const sequence = await Agents.findOneAndUpdate(owned(), { $inc: { seq: 1 } }, { new: true }).select('seq').lean();
+    if (!sequence) throw unavailable();
+    const { seq } = sequence;
     const row = { _id: crypto.randomUUID(), agentId: agent._id, seq, at: new Date(now()), kind, text, turnId: run?.id || null, ...extra };
     await Messages.create(row);
     emit('message', view(row));
@@ -109,30 +126,63 @@ function createAccountantService(options = {}) {
   }
   async function takeLease() {
     const current = await Agents.findById(agent._id).lean(), held = current?.lease;
-    if (held && held.token !== token && new Date(held.expiresAt).getTime() > now() && alive(held.pid)) return false;
-    const mine = await Agents.findOneAndUpdate({ _id: agent._id, ...(held ? { 'lease.token': held.token } : { lease: null }) }, { $set: { lease: { token, pid: process.pid, expiresAt: new Date(now() + LEASE_MS) } } }, { new: true }).lean();
+    if (!current || held && new Date(held.expiresAt).getTime() > now()) return false;
+    token = crypto.randomUUID();
+    // Compare expiration too, so a concurrent renewal cannot be stolen.
+    const available = held ? { 'lease.token': held.token, 'lease.expiresAt': { $lte: new Date(now()) } } : { lease: null };
+    const mine = await Agents.findOneAndUpdate({ _id: agent._id, ownerId: agent.ownerId, ...available }, { $set: { lease: { token, pid: process.pid, expiresAt: new Date(now() + LEASE_MS) } } }, { new: true }).lean();
     if (!mine) return false;
     agent = mine;
     return true;
   }
   async function renewLease() {
-    const mine = await Agents.findOneAndUpdate({ _id: agent._id, 'lease.token': token }, { $set: { 'lease.expiresAt': new Date(now() + LEASE_MS) } }, { new: true }).lean();
+    const mine = await Agents.findOneAndUpdate(owned(), { $set: { 'lease.expiresAt': new Date(now() + LEASE_MS) } }, { new: true }).lean();
     if (mine) agent = mine;
     return Boolean(mine);
   }
 
+  async function connected() {
+    if (require('../config').qbo.environment !== agent.environment) return false;
+    const Connections = options.Connections || require('../models/Connection');
+    const latest = await Connections.findOne({ status: 'active', userId: agent.ownerId }).sort({ updatedAt: -1 }).select('_id realmId userId').lean();
+    return Boolean(latest && String(latest.userId) === agent.ownerId && String(latest.realmId) === agent.realmId && String(latest._id) === agent.connectionId);
+  }
+
+  // Recheck the original turn after queue waits, not whichever turn is live now.
+  async function authorize() {
+    const task = context.getStore();
+    const active = () => task && leased && !closed && !task.stopped && !task.finishing && !task.stalled &&
+      (task === run || task === recovering);
+    if (!active()) throw unavailable();
+    const filter = { ...owned(), enabled: true, connectionId: agent.connectionId };
+    if (task === run) filter['turn.id'] = task.id;
+    if (SELF.includes(task.kind)) filter.continuing = true;
+    if (!await connected() || !await Agents.findOne(filter).select('_id').lean() || !active()) throw unavailable();
+  }
+  const inTurn = work => context.run(run, async () => {
+    await authorize();
+    lastProgressAt = now();
+    return runAsActor(agent.ownerId, work);
+  });
+  async function abandon() {
+    const active = run;
+    leased = false; run = null; session = null; recovering = null; needsRecovery = true;
+    tools?.close();
+    await Promise.allSettled([active?.session?.kill(), browser?.stop()]);
+  }
+
   const book = () => bankBook ||= require('./bank-book').createBankBook({ scope: () => ({ environment: agent.environment, realmId: agent.realmId }), broker: broker && { get: path => broker.get(path), report: (name, params) => broker.report(name, params), query: text => broker.query(text), adopt: input => broker.adopt(input) } });
   async function setUp() {
-    const describe = () => ({ environment: agent.environment, realmId: agent.realmId, ownerId: agent.ownerId });
+    const describe = () => ({ environment: agent.environment, realmId: agent.realmId, ownerId: agent.ownerId, connectionId: agent.connectionId, stoppedAt: agent.stoppedAt });
     bankLink = options.bankLink || require('./bank-link').createBankLink();
-    broker = options.broker || require('./qbo-broker').createQboBroker({ agent: describe, bank: bankLink, bankEvent: async (scope, id) => Boolean(await require('../models/BankingEvent').exists({ environment: scope.environment, realmId: scope.realmId, eventId: { $in: [id, '@origin:' + id] } })), onChange: change => { emit('change', change); void publish(); } });
+    broker = options.broker || require('./qbo-broker').createQboBroker({ agent: describe, authorize, bank: bankLink, bankEvent: async (scope, id) => Boolean(await require('../models/BankingEvent').exists({ environment: scope.environment, realmId: scope.realmId, eventId: { $in: [id, '@origin:' + id] } })), onChange: change => { emit('change', change); void publish(); } });
     bankBook = null;
-    browser = options.browser || require('./browser').createBrowser({ cwd: require('./workspace').defaultHome(), realmId: agent.realmId });
+    browser = options.browser || require('./browser').createBrowser({ cwd: require('./workspace').defaultHome(), realmId: agent.realmId, environment: agent.environment, authorize });
     tools = options.tools || require('./tool-server').createToolServer({
       broker, browser, bank: () => bankService ||= require('../modules/banking-workspace-service').createBankingWorkspaceService(), book,
       bankUser: () => ({ id: agent.ownerId, actorId: agent.ownerId, role: 'supervisor' }),
       linkedBankEvents: async () => new Map((await require('../models/AccountantChange').find({ environment: agent.environment, realmId: agent.realmId, status: 'saved', bankEventId: { $ne: null } }).lean()).map(row => [row.bankEventId, { qboEntity: row.entity, qboId: row.qboId }])),
-      onNext: choice => { if (run) run.next = choice; }, turnId: () => run?.id || null, asOwner: work => runAsActor(agent.ownerId, work),
+      onNext: choice => { if (run) run.next = choice; }, turnId: () => run?.id || null, asOwner: inTurn,
     });
     await tools.start();
     if (await stopLeftover(agent.child)) console.log('[accountant] stopped a working session left over from the previous server process');
@@ -140,13 +190,13 @@ function createAccountantService(options = {}) {
     await update({ child: null });
     await takeUpAgain('Carry on after the app restarted');
     await Messages.updateMany({ agentId: agent._id, kind: 'step', 'step.running': true }, { $set: { 'step.running': false, 'step.ok': false, 'step.result': 'Interrupted when the app restarted.' } });
-    void runAsActor(agent.ownerId, () => broker.recover()).catch(error => console.error('[accountant] unfinished changes:', error.message));
+    needsRecovery = true;
   }
 
   // A saved turn that nobody is working on was cut off.
   async function takeUpAgain(why) {
     if (run || !agent.turn) return;
-    agent = await Agents.findOneAndUpdate({ _id: agent._id, 'turn.id': agent.turn.id }, { $set: { turn: null, next: cutOff(agent.turn.kind, why) } }, { new: true }).lean() || agent;
+    await update({ turn: null, next: cutOff(agent.turn.kind, why) }, {}, { 'turn.id': agent.turn.id });
   }
   const cutOff = (kind, why) => ({ at: new Date(now()), why, by: SELF.includes(kind) ? 'resume' : 'restart' });
 
@@ -162,33 +212,97 @@ function createAccountantService(options = {}) {
   const choices = () => [{ model: agent.model, effort: agent.effort }, ...(agent.backupModel && engineOf(agent.backupModel) !== engineOf(agent.model) ? [{ model: agent.backupModel, effort: agent.backupEffort || 'high', backup: true }] : [])].map(c => ({ ...c, engine: engineOf(c.model) }));
   // The first choice, or the backup while the first cannot work. Its own work also leaves the owner's reserve alone.
   const choose = (own = false) => choices().find(c => !downUntil(c.engine) && !(own && planHold(c.engine))) || null;
-  async function tick() {
+  function health() {
+    const current = now(), nextAt = agent?.next?.at || null;
+    const retryAt = later(recoveryRetryAt) || (agent && !choose(true) ? soonest(choices().map(c => latest([downUntil(c.engine), planHold(c.engine)].filter(Boolean))).filter(Boolean)) : null);
+    const overdue = !nextAt || !Number.isFinite(+new Date(nextAt)) || current - new Date(nextAt) >= MINUTE;
+    const stale = current - (checkedAt ?? startedAt) >= LEASE_MS || recovering && current - recovering.startedAt >= STALL_MS;
+    const status = closed ? 'offline' : stale || run?.stalled || run && current - lastProgressAt >= STALL_MS ? 'stalled'
+      : fault || disconnected || later(recoveryRetryAt) ? 'attention' : checkedAt === null ? 'starting' : !agent ? 'offline'
+      : !agent.enabled ? 'disabled' : !leased ? 'elsewhere' : run || recovering ? 'working'
+      : !agent.continuing && !['restart', 'owner'].includes(agent.next?.by) ? 'paused'
+      : retryAt ? 'limited' : overdue ? 'overdue' : 'waiting';
+    return { status, checkedAt: checkedAt === null ? null : new Date(checkedAt), lastProgressAt: lastProgressAt === null ? null : new Date(lastProgressAt), nextAt, retryAt };
+  }
+
+  async function recover(kind) {
+    recoveryRetryAt = null;
+    const task = recovering = { kind, startedAt: now() };
+    void publish();
+    const work = context.run(task, () => runAsActor(agent.ownerId, () => broker.recover()))
+      .then(count => { if (recovering === task) needsRecovery = count >= 500; })
+      .catch(() => { if (recovering === task && !task.stopped) recoveryRetryAt = new Date(now() + MINUTE); })
+      .finally(() => { if (recovering === task) { recovering = null; void publish(); } });
+    // A slow QuickBooks reply must not block the next lease renewal.
+    let timeout;
+    try { await Promise.race([work, new Promise(resolve => { timeout = setTimeout(resolve, 100); })]); }
+    finally { clearTimeout(timeout); }
+  }
+
+  async function tick({ leaseOnly = false } = {}) {
     if (closed || ticking) return ticking;
+    const generation = stopGeneration;
+    const interrupted = () => closed || stopping || generation !== stopGeneration;
     ticking = (async () => {
-      agent = agent ? await Agents.findById(agent._id).lean() : await find();
+      if (!agent || disconnected && !run) agent = await find();
       if (!agent) return;
-      if (!leased) { if (!await takeLease()) return; leased = true; await setUp(); }
-      else if (!await renewLease()) { leased = false; await run?.session?.kill(); return; }
-      if (now() - lastCatchUp > MINUTE) { lastCatchUp = now(); void runAsActor(agent.ownerId, () => bankLink.catchUp({ environment: agent.environment, realmId: agent.realmId })).catch(() => {}); }
-      if (run) return;
+      if (!leased) {
+        if (!await takeLease()) { agent = await find(); return; }
+        leased = true;
+        await setUp();
+      } else if (!await renewLease()) { await abandon(); return; }
+      disconnected = !await connected();
+      if (disconnected || closed) { if (run || recovering) await abandon(); return; }
+      if (leaseOnly || interrupted()) return;
+      if (run) {
+        if (!run.finishing && !run.stopped && !run.stalled && now() - lastProgressAt >= STALL_MS) {
+          run.stalled = true;
+          run.stalledAt = now();
+          tools.shut();
+          await run.session?.kill();
+        } else if (run.stalled && now() - run.stalledAt >= LEASE_MS) {
+          // A broken provider may never emit its exit. Close access, leave the durable
+          // turn for takeover, and let the next lease owner check the leftover PID.
+          await abandon();
+        }
+        return;
+      }
+      if (recovering && now() - recovering.startedAt >= STALL_MS) {
+        recovering.stopped = true;
+        await abandon();
+        void publish();
+        return;
+      }
+      if (!agent.enabled || recovering) return;
       await takeUpAgain('Finish what was interrupted');
-      if (!agent.enabled) return;
-      const clockNow = now();
+      if (interrupted()) return;
+      if (needsRecovery && !agent.next?.stopped && agent.continuing) {
+        if (later(recoveryRetryAt)) return;
+        await recover('resume');
+        if (needsRecovery || recovering || closed || !leased || !agent.enabled) return;
+      }
+      if (agent.continuing && now() - lastCatchUp > MINUTE) { lastCatchUp = now(); void runAsActor(agent.ownerId, () => bankLink.catchUp({ environment: agent.environment, realmId: agent.realmId })).catch(() => {}); }
       if (!choose()) return;
+      const fence = stopFence();
       const waiting = await unread();
-      const due = agent.next?.at && new Date(agent.next.at).getTime() <= clockNow, by = agent.next?.by;
-      if (waiting.length) return begin('owner', waiting);
-      if (due && by === 'restart') return begin('restart', []);
-      if (due && by === 'owner') return begin('asked', []);
-      if (due && agent.continuing && choose(true)) return begin(by === 'resume' ? 'resume' : 'continue', []);
-    })().catch(error => console.error('[accountant]', error.message)).finally(() => { ticking = null; });
+      if (interrupted()) return;
+      const due = !agent.next?.at || !later(agent.next.at), by = agent.next?.by;
+      if (waiting.length) return begin('owner', waiting, fence);
+      if (due && by === 'restart') return begin('restart', [], fence);
+      if (due && by === 'owner') return begin('asked', [], fence);
+      if (due && agent.continuing && choose(true)) return begin(by === 'resume' ? 'resume' : 'continue', [], fence);
+    })().then(() => { checkedAt = now(); fault = false; }).catch(async error => {
+      fault = true;
+      console.error('[accountant]', clip(error.message, 300));
+      if (leased) await abandon();
+    }).finally(() => { ticking = null; });
     return ticking;
   }
 
-  const unread = () => Messages.find({ agentId: agent._id, kind: 'owner', delivered: false, cancelled: { $ne: true } }).sort({ seq: 1 }).limit(50).lean();
+  const unread = () => Messages.find({ agentId: agent._id, seq: { $gt: agent.stopThrough || 0 }, kind: 'owner', delivered: false, cancelled: { $ne: true } }).sort({ seq: 1 }).limit(50).lean();
   // Hands an owner message to the working session, once.
   function pass(row, intro = '') {
-    if (!run?.session || run.stopped || run.sent.has(row._id)) return;
+    if (!run?.session || row.seq <= (agent.stopThrough || 0) || run.stopped || run.stalled || run.finishing || run.sent.has(row._id)) return;
     run.sent.add(row._id);
     run.session.send(row._id, intro + '[' + clock(row.at) + '] ' + row.text);
   }
@@ -206,8 +320,9 @@ function createAccountantService(options = {}) {
     return first + ' Your notes and saved changes are up to date. The end of the conversation, for context:\n\n' + rows.map(r => (r.kind === 'owner' ? 'Owner: ' : 'You: ') + said(r)).reverse().join('\n\n') + '\n\n---\n\n';
   }
 
-  async function begin(kind, waiting) {
+  async function begin(kind, waiting, fence) {
     const id = crypto.randomUUID();
+    lastProgressAt = now();
     run = { id, kind, startedAt: now(), next: null, live: '', steps: new Map(), wrapUp: null, session: null, uuid: null, sent: new Set(), choice: choose(SELF.includes(kind)) || choices()[0] };
     const { engine, model, effort } = run.choice, sessionId = known(engine).sessionId || null, standing = agent.instructions || '';
     Object.assign(run, { before: agent.next, resumed: Boolean(sessionId), begun: false });
@@ -221,20 +336,32 @@ function createAccountantService(options = {}) {
       if (sessionId && (known(engine).standing ?? standing) !== standing) intro += 'The owner changed their standing instructions. They are now:\n\n' + (standing || '(none)') + '\n\n---\n\n';
       if (kind === 'owner' && ['restart', 'resume'].includes(agent.next?.by)) intro += wakeText('restart') + ' The owner has also written:\n\n';
       else if (kind === 'owner' && agent.next?.stopped) intro += '(The owner stopped your last piece of work. Take it up again only if they ask.)\n\n';
-      await update({ turn: { id, kind: run.kind, startedAt: new Date(now()) }, next: null });
+      if (run?.id !== id || run.stopped || closed) return finish(id, { ok: false, stopped: true, sessionId });
+      const claim = { ...fence, turn: null, enabled: true, ...(SELF.includes(kind) ? { continuing: true } : {}) };
+      await update({ turn: { id, kind: run.kind, startedAt: new Date(now()) }, next: null }, {}, claim);
+      run.persisted = true;
       if (run.stopped || closed) return await finish(id, { ok: false, stopped: true, sessionId });
       const env = tools.open();
       session = startSession(engine, {
         cwd: home, root: ROOT, promptFile, sessionId, newSessionId: fresh, model, effort, env,
         handlers: {
-          onStart: child => { if (run?.id === id) void Agents.updateOne({ _id: agent._id }, { $set: { child } }).catch(() => {}); },
+          onStart: child => { if (run?.id === id) void Agents.updateOne({ ...owned(), 'turn.id': id }, { $set: { child } }).catch(() => {}); },
           onDelivered: uuid => {
+            if (run?.id !== id || run.stopped || run.finishing) return;
+            lastProgressAt = now();
             // It has read the opening, so it is now the one that knows where things stand.
             if (run?.id === id && !run.begun) { run.begun = true; const mine = 'engines.' + engine + '.'; void update({ lastEngine: engine, [mine + 'sessionId']: run.sessionId || sessionId || fresh, [mine + 'standing']: standing }).catch(() => {}); }
-            if (uuid === run?.uuid) return; void inOrder(async () => { const row = await Messages.findOneAndUpdate({ _id: uuid, agentId: agent._id }, { $set: { delivered: true, turnId: id } }, { new: true }).lean(); if (row) emit('message', view(row)); }).catch(() => {}); },
-          onDelta: text => { if (run?.id !== id) return; run.live = (run.live + text).slice(-20000); emit('live', { text }); },
+            if (uuid === run.uuid) return;
+            void inOrder(async () => {
+              // A callback can race takeover even before the next heartbeat notices it.
+              if (run?.id !== id || !await Agents.findOne({ ...owned(), 'turn.id': id }).select('_id').lean()) return;
+              const row = await Messages.findOneAndUpdate({ _id: uuid, agentId: agent._id, cancelled: { $ne: true } }, { $set: { delivered: true, turnId: id } }, { new: true }).lean();
+              if (row) emit('message', view(row));
+            }).catch(() => {});
+          },
+          onDelta: text => { if (run?.id !== id) return; lastProgressAt = now(); run.live = (run.live + text).slice(-20000); emit('live', { text }); },
           onSession: value => { if (run?.id === id) run.sessionId = value; },
-          onUsage: info => void noteUsage(engine, info).catch(() => {}),
+          onUsage: info => { if (run?.id === id) void noteUsage(engine, info).catch(() => {}); },
           onEvent: event => handle(id, event),
         },
       });
@@ -251,6 +378,8 @@ function createAccountantService(options = {}) {
       for (const row of await unread()) if (run?.id === id) pass(row);
       await publish();
     } catch (error) {
+      // A concurrent Stop, Pause or lease takeover won. Leave its schedule untouched.
+      if (error.code === 'ACCOUNTANT_ELSEWHERE' && run?.id === id && !run.session) { run = null; return; }
       console.error('[accountant] could not start:', error.message);
       const active = run?.id === id ? run.session : null;
       if (active) { await active.kill(); return; } // its end is handled like any other
@@ -263,6 +392,7 @@ function createAccountantService(options = {}) {
 
   function handle(id, event) {
     if (run?.id !== id || event.parent_tool_use_id) return;
+    if (['assistant', 'user'].includes(event.type)) lastProgressAt = now();
     if (event.type === 'assistant') for (const part of event.message?.content || []) {
       if (part.type === 'text' && part.text.trim()) { run.live = ''; emit('live', { clear: true }); void say('accountant', redactLogSecrets(part.text.trim())); }
       if (part.type === 'tool_use') {
@@ -311,12 +441,13 @@ function createAccountantService(options = {}) {
     await writing;
     for (const open of ended.steps.values()) { const row = await open.row.catch(() => null); if (row) { const step = { ...open.step, running: false, ok: false, result: ended.stopped ? 'Stopped.' : 'Interrupted.', ms: now() - open.at }; await Messages.updateOne({ _id: row._id }, { $set: { step } }); emit('message', view({ ...row, step })); } }
     const set = { turn: null, child: null };
-    if (closed) return; // keeps the saved turn, so the next start carries on
+    if (closed || run !== ended || !leased) return; // keeps the saved turn, so the next start carries on
     const { engine, model } = ended.choice, mine = 'engines.' + engine + '.';
+    if (ended.stalled) result = { ...result, ok: false, stopped: false, kind: 'silent' };
     if (ended.planFull && !ended.stopped) result = { ...result, ok: false, stopped: false, kind: 'limit', resetsAt: ended.planFull };
     const pace = agent.paceMinutes * MINUTE, plan = ended.next, continueAt = now() + (plan ? Math.min(plan.minutes * MINUTE, Math.max(pace, LONGEST_REST)) : pace);
-    if (result.ok || result.stopped || ended.stopped) {
-      Object.assign(set, { [mine + 'sessionId']: result.sessionId || known(engine).sessionId || null, [mine + 'failures']: 0, [mine + 'until']: null, [mine + 'why']: null, next: ended.stopped ? { at: new Date(now() + pace), why: 'Choose other work after you stopped the last piece', by: 'app', stopped: true } : { at: new Date(continueAt), why: plan?.why || '', by: plan ? 'accountant' : 'pace' } });
+    if (result.ok || ended.stopped) {
+      Object.assign(set, { [mine + 'sessionId']: result.sessionId || known(engine).sessionId || null, [mine + 'failures']: 0, [mine + 'until']: null, [mine + 'why']: null, next: ended.stopped ? stoppedNext() : { at: new Date(continueAt), why: plan?.why || '', by: plan ? 'accountant' : 'pace' } });
       if (ended.stopped) await insert('notice', 'You stopped this. Anything already saved in QuickBooks stays saved.');
     } else {
       // Whatever cut the work off, it is taken up again.
@@ -335,7 +466,8 @@ function createAccountantService(options = {}) {
         if (!limit) console.error('[accountant] session ended:', model, result.kind, clip(result.text || '', 300));
       }
     }
-    await update(set); emit('live', { clear: true });
+    if (run === ended && leased) await update(set, {}, ended.stopped || !ended.persisted ? { turn: null } : { 'turn.id': ended.id });
+    emit('live', { clear: true });
   }
 
   // ---- what the page shows ----
@@ -347,6 +479,7 @@ function createAccountantService(options = {}) {
     const hold = own ? null : soonest(all.map(c => latest([downUntil(c.engine), planHold(c.engine)].filter(Boolean))).filter(Boolean));
     const counts = broker ? await broker.counts().catch(() => null) : null;
     return {
+      recovering: Boolean(recovering), health: health(), sync: options.Agents ? null : await require('./mirror-status').mirrorStatus(agent, now()).catch(() => ({ status: 'unavailable' })),
       company: companyName, status, enabled: agent.enabled, continuing: agent.continuing, paceMinutes: agent.paceMinutes, reservePercent: agent.reservePercent, model: agent.model, effort: agent.effort, backupModel: agent.backupModel || '', backupEffort: agent.backupEffort, instructions: agent.instructions,
       worker: run ? { name: NAMES[run.choice.model] || run.choice.model, backup: Boolean(run.choice.backup) } : null,
       models: MODELS, efforts: EFFORTS, turn: run ? { id: run.id, kind: run.kind, startedAt: new Date(run.startedAt), stopping: Boolean(run.stopped) } : null, live: run?.live || '',
@@ -362,7 +495,11 @@ function createAccountantService(options = {}) {
     if (!agent) throw fail('Connect a QuickBooks company first.', 409, 'ACCOUNTANT_NOT_CONNECTED');
     // Only the company's owner account: this accountant can use this computer.
     if (user.sharedCompany || String(user.id) !== agent.ownerId || user.actorId && String(user.actorId) !== agent.ownerId) throw fail('Only the owner of this company can talk to its accountant.', 403, 'ACCOUNTANT_FORBIDDEN');
-    if (write && !leased) await tick();
+    if (write && !leased) await tick({ leaseOnly: true });
+    if (write && leased) {
+      const captured = token;
+      if (!await Agents.findOne(owned()).select('_id').lean() && captured === token) await abandon();
+    }
     if (write && !leased) throw fail('The accountant is running in another copy of the app. Close that one, or wait a minute.', 409, 'ACCOUNTANT_ELSEWHERE');
   }
   async function history(user, { before = null, after = null, limit = 80 } = {}) {
@@ -390,15 +527,31 @@ function createAccountantService(options = {}) {
     const set = Object.fromEntries(Object.keys(PROGRAMS).filter(e => later(known(e).until) && known(e).why?.code !== 'limit').map(e => ['engines.' + e + '.until', null]));
     if (Object.keys(set).length) await update(set);
   }
-  function halt() {
-    if (!run || run.stopped) return;
-    run.stopped = true; tools?.shut(); run.session?.interrupt();
-    // What it had not read yet was stopped too, so it does not start again by itself.
-    void inOrder(async () => { for (const row of await unread()) { await Messages.updateOne({ _id: row._id }, { $set: { cancelled: true } }); emit('message', view({ ...row, cancelled: true })); } }).catch(() => {});
+  async function halt() {
+    stopGeneration++; stopping++;
+    const active = run;
+    if (active) active.stopped = true;
+    if (recovering) recovering.stopped = true;
+    recoveryRetryAt = null;
+    tools?.shut();
+    try {
+      await inOrder(async () => {
+        const current = await Agents.findOne(owned()).select('seq').lean();
+        if (!current) throw unavailable();
+        // Stop survives a crash before either the provider exits or messages are cancelled.
+        const stopThrough = current.seq, stoppedAt = new Date(now());
+        await update({ turn: null, stoppedAt, stopThrough, next: stoppedNext() });
+        const filter = { agentId: agent._id, seq: { $lte: stopThrough }, kind: 'owner', delivered: false, cancelled: { $ne: true } };
+        const pending = await Messages.find(filter).lean();
+        await Messages.updateMany(filter, { $set: { cancelled: true } });
+        for (const row of pending) emit('message', view({ ...row, cancelled: true }));
+      });
+    } finally { stopping--; active?.session?.interrupt(); }
   }
+  const stoppedNext = () => ({ at: new Date(now() + agent.paceMinutes * MINUTE), why: 'Choose other work after you stopped the last piece', by: 'app', stopped: true });
   async function stop(user) {
     await forUser(user, { write: true });
-    halt(); await publish();
+    await halt(); await publish();
     return state();
   }
   async function configure(user, input = {}) {
@@ -416,14 +569,21 @@ function createAccountantService(options = {}) {
     if (set.continuing === true && !agent.continuing || set.enabled === true && !agent.enabled) set.next = { why: '', ...(agent.next || {}), at: new Date(now()), by: ['restart', 'resume'].includes(agent.next?.by) ? agent.next.by : 'app' };
     else if (set.paceMinutes && agent.next?.by === 'pace') set.next = { ...agent.next, at: new Date(Math.min(new Date(agent.next.at).getTime(), now() + set.paceMinutes * MINUTE)) };
     await update(set);
-    if (set.enabled === false || set.continuing === false && !['owner', 'restart'].includes(run?.kind)) halt();
+    if ((run || recovering) && (set.enabled === false || set.continuing === false && SELF.includes((run || recovering).kind))) await halt();
     void tick(); await publish();
     return state();
   }
   // "Start now" and "Try again".
   async function wake(user) {
     await forUser(user, { write: true });
-    if (!run) { await tryAgain(); await update({ next: { ...(agent.next || {}), at: new Date(now()), by: ['restart', 'resume'].includes(agent.next?.by) ? 'restart' : 'owner' } }); void tick(); }
+    if (!run && !stopping) {
+      const fence = stopFence(), generation = stopGeneration;
+      await tryAgain();
+      if (generation === stopGeneration && !run) {
+        await update({ next: { ...(agent.next || {}), at: new Date(now()), by: ['restart', 'resume'].includes(agent.next?.by) ? 'restart' : 'owner' } }, {}, { ...fence, turn: null, enabled: true });
+        void tick();
+      }
+    }
     return state();
   }
 
@@ -441,7 +601,13 @@ function createAccountantService(options = {}) {
     leased = false;
   }
   return {
-    start, close, tick, history, send, stop, configure, wake,
+    start, close, tick, health, history, send, stop, configure, wake,
+    // Synchronous decision: close() sets closed before yielding, so another tick
+    // cannot claim a turn between this check and a supervised reload.
+    closeIfIdle: () => closed || run || recovering || ticking ? false : close(),
+    ownsMonitorLease: candidate => Boolean(leased && !closed && !disconnected && agent?.enabled && agent.continuing &&
+      agent._id === candidate?._id && agent.connectionId === candidate.connectionId && candidate.lease?.token === token &&
+      new Date(candidate.lease.expiresAt).getTime() > now()),
     state: async user => { await forUser(user); return state(); },
     changes: async (user, query) => { await forUser(user); if (!broker) return []; return broker.changes(query); },
     bankAccounts: async user => { await forUser(user); return book().bankFirst(); },

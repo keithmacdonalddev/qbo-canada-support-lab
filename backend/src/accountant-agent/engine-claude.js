@@ -53,7 +53,7 @@ async function stopLeftover(child) {
 
 function classify({ text = '', limit = null, code = null }) {
   if (limit || /usage limit|hit your limit|limit reached|out of (extra )?usage/i.test(text)) return 'limit';
-  if (/no conversation found/i.test(text)) return 'lost-session';
+  if (/no conversation found|session (?:not found|(?:has )?expired)|invalid session id/i.test(text)) return 'lost-session';
   if (/not logged in|please run \/login|invalid api key|oauth token|authentication_error|401/i.test(text)) return 'signed-out';
   if (/overloaded|529|temporarily|ECONN|ETIMEDOUT|network|5\d\d /i.test(text)) return 'busy';
   return code === 'silent' ? 'silent' : 'failed';
@@ -74,8 +74,8 @@ function startSession({ claude = findClaude(), cwd, root, promptFile, sessionId 
   // Finished only when Claude has answered and has read everything it was sent.
   const maybeClose = () => {
     clearTimeout(idleTimer);
-    if (!last || waiting.size) return;
-    idleTimer = setTimeout(() => { if (last && !waiting.size) { closing = true; try { child.stdin.end(); } catch { /* closed */ } setTimeout(() => { if (!ended) void killTree(child.pid); }, 15000).unref?.(); } }, 400);
+    if (!last || waiting.size && !last.is_error) return;
+    idleTimer = setTimeout(() => { if (last && (!waiting.size || last.is_error)) { closing = true; try { child.stdin.end(); } catch { /* closed */ } setTimeout(() => { if (!ended) void killTree(child.pid); }, 15000).unref?.(); } }, 400);
   };
   function handle(event) {
     seen = Date.now();

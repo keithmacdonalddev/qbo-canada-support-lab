@@ -19,6 +19,7 @@ function memory(rows = []) {
   const matches = (row, filter = {}) => Object.entries(filter).every(([key, want]) => {
     if (key === '$or') return want.some(f => matches(row, f));
     const have = get(row, key);
+    if (want instanceof Date) return have instanceof Date && +have === +want;
     if (want instanceof RegExp) return want.test(have || '');
     if (want && typeof want === 'object' && !(want instanceof Date)) return Object.entries(want).every(([op, v]) => op === '$in' ? v.includes(have) : op === '$ne' ? (have ?? null) !== v : op === '$gte' ? have >= v : op === '$gt' ? have > v : op === '$lt' ? have < v : op === '$lte' ? have <= v : true);
     return (have ?? null) === (want ?? null);
@@ -35,7 +36,7 @@ function memory(rows = []) {
     countDocuments: async f => rows.filter(r => matches(r, f)).length,
   };
 }
-function broker({ answers = [], realmId = REALM, records = {}, bank = null, changes = memory() } = {}) {
+function broker({ answers = [], realmId = REALM, records = {}, bank = null, changes = memory(), authorize, stoppedAt, slot = (_s, work) => work() } = {}) {
   const sent = [];
   const client = {
     realmId, apiBase: 'https://quickbooks.api.intuit.com/v3/company/' + realmId, refreshes: 0,
@@ -43,7 +44,7 @@ function broker({ answers = [], realmId = REALM, records = {}, bank = null, chan
     apiCall: async (_m, path) => { const key = path.split('?')[0]; if (!records[key]) throw new Error('Object Not Found'); return records[key]; },
     oauthClient: { makeApiCall: async request => { sent.push(request); const next = answers.length > 1 ? answers.shift() : answers[0]; const answer = typeof next === 'function' ? next(request) : next; if (answer instanceof Error) throw answer; return { status: 200, headers: { intuit_tid: 'tid-1' }, ...answer }; } },
   };
-  const api = createQboBroker({ agent: () => ({ environment: 'production', realmId: REALM, ownerId: OWNER }), Changes: changes, Connections: { findOne: () => ({ sort: async () => ({ _id: CONNECTION, userId: OWNER, realmId, status: 'active' }) }) }, environment: () => 'production', createClient: () => client, audit: async () => {}, pause: async () => {}, slot: (_s, work) => work(), bank });
+  const api = createQboBroker({ agent: () => ({ environment: 'production', realmId: REALM, ownerId: OWNER, stoppedAt }), authorize, Changes: changes, Connections: { findOne: () => ({ sort: async () => ({ _id: CONNECTION, userId: OWNER, realmId, status: 'active' }) }) }, environment: () => 'production', createClient: () => client, audit: async () => {}, pause: async () => {}, slot, bank });
   return { api, sent, client, changes };
 }
 const invoice = (id = '501') => ({ json: { Invoice: { Id: id, SyncToken: '0', TotalAmt: 20, CustomerRef: { value: '5', name: 'Maple Ltd' } } } });
@@ -88,9 +89,13 @@ test('an expired sign-in or throttling is not mistaken for a refusal', async () 
 });
 test('a stale answer after a lost one is uncertain, and can be settled from QuickBooks', async () => {
   const stale = { status: 400, json: { Fault: { Error: [{ code: '5010', Message: 'Stale Object Error' }] } } };
-  const { api } = broker({ answers: [new Error('reset'), stale], records: { 'invoice/501': { Invoice: { Id: '501', SyncToken: '3', DocNumber: 'A1' } } } });
+  const records = { 'invoice/501': { Invoice: { Id: '501', SyncToken: '3', DocNumber: 'A1' } } };
+  const { api } = broker({ answers: [new Error('reset'), stale], records });
   const result = await api.write(input({ op: 'update', body: { Id: '501', PrivateNote: 'x' } }));
-  assert.equal(result.status, 'unknown'); assert.equal((await api.settle('service-dec', { id: '501' })).status, 'saved');
+  assert.equal(result.status, 'unknown');
+  await assert.rejects(api.settle('service-dec', { id: '501' }), /did not confirm/);
+  records['invoice/501'] = { Invoice: { Id: '501', SyncToken: '4', DocNumber: 'A1', PrivateNote: 'x' } };
+  assert.equal((await api.settle('service-dec', { id: '501' })).status, 'saved');
 });
 test('no later answer turns a possibly saved change into a refusal', async () => {
   for (const status of [400, 403]) {
@@ -179,16 +184,37 @@ test('the helper port answers only the open session', async () => {
   server.shut(); assert.equal((await ask(key)).status, 403); server.close();
 });
 
-function living({ agent = {}, results = [] } = {}) {
+function living({ agent = {}, results = [], now, recover = async () => 0 } = {}) {
   const sessions = [], environment = require('../src/config').qbo.environment, id = environment + ':' + REALM;
   const Agents = memory([{ _id: id, environment, realmId: REALM, connectionId: CONNECTION, ownerId: OWNER, enabled: true, continuing: true, paceMinutes: 30, reservePercent: 80, model: 'gpt-6.3-astra', effort: 'medium', backupModel: '', backupEffort: 'high', instructions: '', seq: 0, lastEngine: 'codex', engines: { codex: { sessionId: 's0' } }, next: { at: new Date(Date.now() + 3600000), why: 'later', by: 'pace' }, ...agent }]), Messages = memory();
   const Connections = { findOne: () => { const q = { sort: () => q, select: () => q, lean: async () => ({ _id: CONNECTION, userId: OWNER, realmId: REALM }) }; return q; } };
-  const service = createAccountantService({ Agents, Messages, Connections, stopLeftover: async () => false, prepareWorkspace: async () => ({ home: '.', promptFile: 'p' }), broker: { counts: async () => ({}), recover: async () => 0, changes: async () => [] }, bankLink: { catchUp: async () => {} }, browser: { stop: async () => {}, open: () => false }, tools: { start: async () => 1, open: () => ({}), shut() {}, close() {} },
+  const service = createAccountantService({ Agents, Messages, Connections, now, stopLeftover: async () => false, prepareWorkspace: async () => ({ home: '.', promptFile: 'p' }), broker: { counts: async () => ({}), recover, changes: async () => [] }, bankLink: { catchUp: async () => {} }, browser: { stop: async () => {}, open: () => false }, tools: { start: async () => 1, open: () => ({}), shut() {}, close() {} },
     startSession: options => { let end; const s = { options, sent: [], send: (uuid, text) => { s.sent.push({ uuid, text }); return true; }, interrupt: () => end({ ok: false, stopped: true, sessionId: 's0' }), kill: async () => end({ ok: false, stopped: true }), done: new Promise(r => { end = r; }), end: r => end(r) }; sessions.push(s); if (results.length) queueMicrotask(() => end(results.shift())); return s; } });
   return { service, sessions, Agents, Messages, user: { id: OWNER, actorId: OWNER } };
 }
 const settle = () => new Promise(r => setTimeout(r, 60));
 const MID = '11111111-1111-4111-8111-111111111111';
+test('supervised reload declines during a tick or active session and stops an idle worker immediately', async () => {
+  const idle = living({ agent: { continuing: false } });
+  const polling = idle.service.tick();
+  assert.equal(idle.service.closeIfIdle(), false);
+  await polling;
+  const release = idle.service.closeIfIdle();
+  assert.ok(release instanceof Promise);
+  assert.equal(idle.service.closeIfIdle(), false);
+  await release;
+  await idle.service.tick();
+  assert.equal(idle.Agents.rows[0].lease, null);
+
+  const active = living();
+  await active.service.tick();
+  await active.service.send(active.user, { id: MID, text: 'Prepare a report' });
+  await settle();
+  assert.equal(active.sessions.length, 1);
+  assert.equal(active.service.closeIfIdle(), false);
+  await active.service.close();
+});
+
 test('a message starts work, a second one joins it, and the next session is scheduled', async () => {
   const { service, sessions, Agents, Messages, user } = living();
   await service.tick(); assert.equal(sessions.length, 0);
@@ -287,4 +313,294 @@ test('a feed transfer undone and recorded again moves the bank once; a second re
   const found = Id => ({ entity: 'Transfer', record: { Id, TxnDate: '2026-12-23', Amount: 40, FromAccountRef: { value: '139' }, ToAccountRef: { value: '50' } }, reason: 'Recorded on the bank feed screen' });
   await api.adopt(found('900')); await api.adopt(found('901')); assert.deepEqual(told, ['900']); assert.ok(changes.rows[1].bankRunId);
   there = ['901']; await api.adopt(found('902')); assert.deepEqual(told, ['900', '902']);
+});
+
+test('disabled, paused and manually stopped work cannot trigger automatic recovery', async () => {
+  for (const [agent, status] of [[{ enabled: false }, 'disabled'], [{ continuing: false }, 'paused'], [{ next: { at: new Date(Date.now() + 3600000), stopped: true } }, 'waiting']]) {
+    let repairs = 0;
+    const f = living({ agent, recover: async () => ++repairs });
+    await f.service.tick();
+    assert.equal(repairs, 0);
+    assert.equal(f.sessions.length, 0);
+    assert.equal(f.service.health().status, status);
+    await f.service.close();
+  }
+});
+
+test('stop is durable before the provider exits, including queued messages and a restart', async () => {
+  const f = living();
+  await f.service.send(f.user, { id: MID, text: 'Do this' });
+  await settle();
+  f.sessions[0].interrupt = () => {};
+  await f.service.stop(f.user);
+  assert.equal(f.Agents.rows[0].turn, null);
+  assert.equal(f.Agents.rows[0].next.stopped, true);
+  assert.ok(f.Agents.rows[0].stopThrough >= f.Messages.rows[0].seq);
+  await f.service.close();
+  const restarted = living({ agent: f.Agents.rows[0] });
+  restarted.Messages.rows.push({ ...f.Messages.rows[0], cancelled: false });
+  await restarted.service.tick();
+  assert.equal(restarted.sessions.length, 0);
+  await restarted.service.close();
+});
+
+test('worker losing the lease cannot clear its successor’s turn or deliver a late callback', async () => {
+  const f = living();
+  await f.service.send(f.user, { id: MID, text: 'Check the receipt' });
+  await settle();
+  const row = f.Agents.rows[0];
+  row.lease = { token: 'other', expiresAt: new Date(Date.now() + 60000) };
+  row.turn = { id: 'other-turn', kind: 'owner' };
+  await f.service.tick();
+  f.sessions[0].options.handlers.onDelivered(MID);
+  await settle();
+  assert.equal(row.turn.id, 'other-turn');
+  assert.equal(f.Messages.rows[0].delivered, false);
+  await assert.rejects(f.service.stop(f.user), { code: 'ACCOUNTANT_ELSEWHERE' });
+  assert.equal(f.service.health().status, 'elsewhere');
+  await f.service.close();
+});
+
+test('a stalled turn cannot stay healthy on usage events and picks up after a bounded cooldown', async () => {
+  let clock = Date.now();
+  const f = living({ now: () => clock, agent: { next: { at: new Date(0), by: 'pace' } } });
+  await f.service.tick();
+  f.sessions[0].options.handlers.onDelivered(f.sessions[0].sent[0].uuid);
+  await settle();
+  for (let minute = 0; minute < 15; minute++) {
+    clock += 30000; await f.service.tick();
+    clock += 30000; await f.service.tick();
+  }
+  await settle();
+  assert.equal(f.Agents.rows[0].engines.codex.why.code, 'silent');
+  assert.equal(f.Agents.rows[0].next.by, 'resume');
+  assert.equal(f.sessions.length, 1);
+  clock += 30000; await f.service.tick();
+  clock += 30000; await f.service.tick();
+  assert.equal(f.sessions.length, 2);
+  assert.match(f.sessions[1].sent[0].text, /cut off/);
+  await f.service.close();
+});
+
+test('an expired provider conversation is replaced once and fresh failure backs off', async () => {
+  const f = living({ agent: { next: { at: new Date(0), by: 'pace' } }, results: [{ ok: false, kind: 'lost-session' }, { ok: false, kind: 'lost-session' }] });
+  await f.service.tick();
+  await f.service.tick();
+  await settle();
+  assert.equal(f.sessions.length, 2);
+  assert.equal(f.sessions[0].options.sessionId, 's0');
+  assert.equal(f.sessions[1].options.sessionId, null);
+  assert.ok(f.Agents.rows[0].engines.codex.until > Date.now());
+  assert.equal(require('../src/accountant-agent/engine-codex').classify({ text: 'Thread has expired' }), 'lost-session');
+  assert.equal(classify({ text: 'Session expired' }), 'lost-session');
+  assert.equal(classify({ text: 'OAuth token expired' }), 'signed-out');
+  await f.service.close();
+});
+
+test('a Claude plan rejection before delivery ends promptly, preserving the unread message', async () => {
+  const child = fakeChild();
+  const session = startSession({ claude: 'claude', cwd: '.', root: 'C:/Projects/qbo', promptFile: 'p', newSessionId: 's1', model: 'm', effort: 'high', env: {}, spawnProcess: () => child });
+  session.send('one', 'hello');
+  child.say({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt: 1800000000 } });
+  child.say({ type: 'result', is_error: true, result: 'limit reached' });
+  const result = await session.done;
+  assert.equal(result.kind, 'limit');
+  assert.equal(+result.resetsAt, 1800000000000);
+  assert.deepEqual(result.unread, ['one']);
+});
+
+test('an expired QuickBooks page reacquires the dedicated lease, never replaying an action', async () => {
+  let signed = 0, held = 0, clicks = 0;
+  const browser = createBrowser({ cwd: '.', realmId: REALM, recoverLocks: async () => ({ busy: false }),
+    coordinator: { withSession: async ({ scope }, work) => {
+      assert.equal(scope.realmId, REALM);
+      assert.equal(held++, 0);
+      signed++;
+      try { await work({ trackChild() {} }); } finally { held--; }
+    } },
+    run: async ([name]) => {
+      if (name === 'click') clicks++;
+      return { ok: true, text: JSON.stringify({ data: { result: { host: signed === 1 ? 'accounts.intuit.com' : 'qbo.intuit.com', page: { realmId: REALM } } } }) };
+    } });
+  await browser.start();
+  await assert.rejects(browser.command(['click', '@save']), { code: 'ACCOUNTANT_BROWSER_RENEWED' });
+  assert.equal(signed, 2);
+  assert.equal(clicks, 0);
+  await browser.command(['snapshot']);
+  await browser.stop();
+  assert.equal(held, 0);
+});
+
+test('a manual stop, changed target or damaged request ID never replays a queued change', async () => {
+  for (const kind of ['stop', 'connection', 'owner', 'request']) {
+    const changes = memory();
+    await broker({ answers: [invoice()], changes }).api.write(input());
+    const row = changes.rows[0];
+    Object.assign(row, { status: 'sending', record: null, qboId: null });
+    if (kind === 'connection') row.connectionId = 'different';
+    if (kind === 'owner') row.ownerId = 'different';
+    if (kind === 'request') row.requestId = 'different';
+    const f = broker({ answers: [invoice()], changes, stoppedAt: kind === 'stop' ? new Date(+row.at + 1) : null });
+    await f.api.recover();
+    assert.equal(f.sent.length, 0);
+    assert.equal(row.status, kind === 'owner' ? 'sending' : 'unknown');
+  }
+});
+
+test('lease loss while waiting for a company request slot cancels the send', async () => {
+  let authorized = true;
+  const f = broker({ answers: [invoice()], authorize: async () => { if (!authorized) throw Error('lease lost'); },
+    slot: (_scope, work) => { authorized = false; return work(); } });
+  assert.equal((await f.api.write(input())).status, 'unknown');
+  assert.equal(f.sent.length, 0);
+  assert.ok(f.changes.rows[0].requestId);
+});
+
+test('the first Stop or Pause obtains control without running overdue work or replaying sends', async () => {
+  for (const choice of ['stop', 'pause']) {
+    let repairs = 0;
+    const f = living({ agent: { turn: { id: 't', kind: 'continue' } }, recover: async () => ++repairs });
+    if (choice === 'stop') await f.service.stop(f.user);
+    else await f.service.configure(f.user, { continuing: false });
+    await f.service.tick();
+    assert.equal(f.sessions.length, 0);
+    assert.equal(repairs, 0);
+    await f.service.close();
+  }
+});
+
+test('paused owner restart never sweeps unrelated interrupted automatic saves', async () => {
+  let repairs = 0;
+  const f = living({ agent: { continuing: false, turn: { id: 't', kind: 'owner' } }, recover: async () => ++repairs });
+  await f.service.tick();
+  assert.equal(f.sessions.length, 1);
+  assert.equal(repairs, 0);
+  assert.equal(f.service.ownsMonitorLease(f.Agents.rows[0]), false);
+  await f.service.close();
+});
+
+test('a settlement cannot cross owners, connections or a concurrent delivery', async () => {
+  const f = broker({ answers: [new Error('timeout')] });
+  assert.equal((await f.api.write(input())).status, 'unknown');
+  const row = f.changes.rows[0];
+  for (const field of ['ownerId', 'connectionId']) {
+    const before = row[field];
+    row[field] = 'other';
+    await assert.rejects(f.api.settle(row.key, { notSaved: true }), { code: 'ACCOUNTANT_COMPANY' });
+    assert.equal(row.status, 'unknown');
+    row[field] = before;
+  }
+  f.client.apiCall = async () => {
+    row.status = 'sending';
+    row.sends++;
+    return { Invoice: { Id: '501' } };
+  };
+  assert.equal((await f.api.settle(row.key, { id: '501' })).status, 'sending');
+  assert.equal(row.status, 'sending');
+});
+
+test('a failed recovery reports its retry time and waits a minute without losing the task', async () => {
+  let now = Date.now(), calls = 0;
+  const f = living({ now: () => now, agent: { turn: { id: 't', kind: 'owner' } }, recover: async () => {
+    if (++calls === 1) throw Error('storage unavailable');
+    return 0;
+  } });
+  await f.service.tick();
+  assert.equal(f.service.health().status, 'attention');
+  assert.equal(+f.service.health().retryAt, now + 60000);
+  now += 30000;
+  await f.service.tick();
+  assert.equal(calls, 1);
+  assert.equal(f.sessions.length, 0);
+  now += 30000;
+  await f.service.tick();
+  assert.equal(calls, 2);
+  assert.match(f.sessions[0].sent[0].text, /cut off/);
+  await f.service.close();
+});
+
+test('Stop wins over owner work selected before a delayed unread query returns', async () => {
+  const f = living({ agent: { seq: 1 } });
+  await f.service.tick();
+  const row = { _id: MID, agentId: f.Agents.rows[0]._id, kind: 'owner', seq: 1, delivered: false, text: 'Pending instructions' };
+  f.Messages.rows.push(row);
+  let release, selected;
+  const ready = new Promise(resolve => { selected = resolve; });
+  const wait = new Promise(resolve => { release = resolve; });
+  const find = f.Messages.find;
+  f.Messages.find = filter => {
+    const query = find(filter), lean = query.lean;
+    if (filter.seq?.$gt === 0) query.lean = async () => {
+      const rows = await lean();
+      selected();
+      await wait;
+      return rows;
+    };
+    return query;
+  };
+  const pending = f.service.tick();
+  await ready;
+  await f.service.stop(f.user);
+  release();
+  await pending;
+  assert.equal(row.cancelled, true);
+  assert.equal(f.sessions.length, 0);
+  assert.equal(f.Agents.rows[0].next.stopped, true);
+  assert.equal(f.Agents.rows[0].turn, null);
+  await f.service.send(f.user, { id: MID.replace(/1/g, '8'), text: 'New work' });
+  await settle();
+  assert.equal(f.sessions.length, 1);
+  assert.equal(f.sessions[0].sent.length, 1);
+  assert.match(f.sessions[0].sent[0].text, /New work/);
+  await f.service.close();
+});
+
+test('an ambiguous 2xx never books a change or sends the request again', async () => {
+  for (const json of [{ Invoice: { Id: null } }, { Invoice: { Id: [] } }, { Invoice: { Id: ' ' } }, { TaxCodeId: '501' }, { Bill: { Id: '501' } }]) {
+    const f = broker({ answers: [{ json }] });
+    assert.equal((await f.api.write(input())).status, 'unknown');
+    assert.equal(f.sent.length, 1);
+  }
+  const tax = broker({ answers: [{ json: { TaxCodeId: '84' } }] });
+  assert.equal((await tax.api.write(input({ entity: 'TaxService/TaxCode' }))).id, '84');
+});
+
+test('edits, voids and deletes need a receipt for the original target', async () => {
+  for (const op of ['update', 'void', 'delete']) {
+    const f = broker({ records: { 'invoice/501': invoice().json }, answers: [{ json: { Invoice: { Id: '502', status: op === 'delete' ? 'Deleted' : undefined } } }] });
+    assert.equal((await f.api.write(input({ op, id: '501', body: {} }))).status, 'unknown');
+    assert.equal(f.sent.length, 1);
+  }
+});
+
+test('only a matching QuickBooks deletion marker confirms a delete, including settlement', async () => {
+  const removal = input({ op: 'delete', id: '501', body: {} });
+  const records = { 'invoice/501': invoice().json }, deleted = { Invoice: { Id: '501', status: 'Deleted' } };
+  const good = broker({ records, answers: [{ json: deleted }] });
+  assert.equal((await good.api.write(removal)).status, 'saved');
+  const f = broker({ records, answers: [invoice()] });
+  assert.equal((await f.api.write(removal)).status, 'unknown');
+  await assert.rejects(f.api.settle(removal.key, { id: '501' }), /did not confirm/);
+  delete records['invoice/501'];
+  await assert.rejects(f.api.settle(removal.key, { id: '501' }), /Not Found/);
+  assert.equal(f.changes.rows[0].status, 'unknown');
+  records['invoice/501'] = deleted;
+  assert.equal((await f.api.settle(removal.key, { id: '501' })).status, 'saved');
+  assert.equal(f.sent.length, 1);
+});
+
+test('an interrupted edit or void requires a newer version proving the requested effect', async () => {
+  for (const op of ['update', 'void']) {
+    const records = { 'invoice/501': invoice().json };
+    const f = broker({ records, answers: [invoice()] });
+    const request = input({ op, id: '501', body: op === 'update' ? { DocNumber: 'changed' } : {} });
+    assert.equal((await f.api.write(request)).status, 'unknown');
+    await assert.rejects(f.api.settle(request.key, { id: '501' }), /did not confirm/);
+    records['invoice/501'] = { Invoice: { Id: '501', SyncToken: '1', TotalAmt: 20, DocNumber: 'unrelated' } };
+    await assert.rejects(f.api.settle(request.key, { id: '501' }), /did not confirm/);
+    assert.equal(f.changes.rows[0].status, 'unknown');
+    Object.assign(records['invoice/501'].Invoice, op === 'update' ? { DocNumber: 'changed' } : { PrivateNote: 'Voided', TotalAmt: 0 });
+    assert.equal((await f.api.settle(request.key, { id: '501' })).status, 'saved');
+    assert.equal(f.sent.length, 1);
+  }
 });

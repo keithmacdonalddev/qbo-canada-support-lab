@@ -4,6 +4,7 @@ const { fail, DEFAULT_SETTINGS, businessBlockers } = require('./business-agent-p
 const { createBusinessTransaction } = require('./business-transaction');
 const { randomUUID } = require('node:crypto');
 function loadModels() { return {
+  Changes:require('../models/AccountantChange'), Accountants:require('../models/AccountantAgent'),
   Agents:require('../models/BusinessAgent'), Events:require('../models/BusinessAgentEvent'), Records:require('../models/CompanySyncRecord'),
   Users:require('../models/User'), Connections:require('../models/Connection'), Memberships:require('../models/CompanyMembership'), Audits:require('../models/AuditLog'),
   Calendars:require('../models/BusinessCalendar'), Writers:require('../models/CompanyWriter'), Policies:require('../models/CompanyWritePolicy'),
@@ -267,8 +268,17 @@ function createBusinessAgentStore({models=loadModels(),connection=require('mongo
       if(saved)await event(saved,'review-interrupted','Interrupted accountant review recovered',errorDetail.message,{attemptId:row.reviewProgress?.attemptId||null,passId:row.activePass?.id||null,errorDetail},null,'interrupted:'+(row.reviewProgress?.attemptId||row.leaseToken||row.updatedAt));
     }
   }
-  async function due(limit=20){return Agents.find({'settings.monitoring':true,nextWakeAt:{$lte:new Date(now())},$or:[{leaseToken:null},{leaseExpiresAt:{$lte:new Date(now())}}]}).select('_id').sort({nextWakeAt:1,_id:1}).limit(limit).maxTimeMS(3000).lean();}
-  async function claim(id,token,leaseMs){return Agents.findOneAndUpdate({_id:id,'settings.monitoring':true,nextWakeAt:{$lte:new Date(now())},$or:[{leaseToken:null},{leaseExpiresAt:{$lte:new Date(now())}}]},{$set:{leaseToken:token,leaseExpiresAt:new Date(now()+leaseMs),currentWork:'Checking the current business state'}},{new:true}).lean();}
+  // A missing wake stamp cannot strand an enabled monitor. An overdue sync
+  // also wins over a later review wake, but never over a live owner lease.
+  function dueFilter(){
+    const clock=new Date(now());
+    return {'settings.monitoring':true,$and:[
+      {$or:[{nextWakeAt:null},{nextWakeAt:{$lte:clock}},{nextSyncAt:null},{nextSyncAt:{$lte:clock}}]},
+      {$or:[{leaseToken:null},{leaseExpiresAt:{$lte:clock}}]},
+    ]};
+  }
+  async function due(limit=20){return Agents.find(dueFilter()).select('_id').sort({nextWakeAt:1,_id:1}).limit(limit).maxTimeMS(3000).lean();}
+  async function claim(id,token,leaseMs){return Agents.findOneAndUpdate({_id:id,...dueFilter()},{$set:{leaseToken:token,leaseExpiresAt:new Date(now()+leaseMs),currentWork:'Checking the current business state'}},{new:true}).lean();}
   async function current(row,token){const value=await Agents.findOne({_id:row._id,...scopeOf(row),revision:row.revision,leaseToken:token,'settings.monitoring':true,leaseExpiresAt:{$gt:new Date(now())}}).maxTimeMS(3000).lean();if(!value)fail('The business worker was paused, changed or lost its lease.');return value;}
   async function update(row,token,changes){
     const filter={_id:row._id,...scopeOf(row),revision:row.revision,leaseToken:token,'settings.monitoring':true,leaseExpiresAt:{$gt:new Date(now())}};

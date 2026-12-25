@@ -14,7 +14,7 @@ export function useAccountant(ready) {
   const [connected, setConnected] = useState(false)
   const [error, setError] = useState('')
   const [atStart, setAtStart] = useState(false)
-  const oldest = useRef(null)
+  const oldest = useRef(null), revision = useRef(0)
 
   useEffect(() => { oldest.current = messages[0]?.seq ?? null }, [messages])
 
@@ -24,16 +24,18 @@ export function useAccountant(ready) {
     // The server speaks at least every 20 seconds; a longer silence means the connection is gone.
     const heard = () => { clearTimeout(silent); silent = setTimeout(() => again(), 45000) }
     const again = () => {
-      source?.close(); clearTimeout(silent); if (closed) return
+      source?.close(); source = null; clearTimeout(silent); if (closed) return
       setConnected(false)
       clearTimeout(retry); retry = setTimeout(connect, wait); wait = Math.min(wait * 2, 15000)
     }
     // Listen first, then read, so nothing said in between is missed.
-    const load = async () => {
+    const load = async (stream) => {
+      const before = revision.current
       const [main, saved] = await Promise.all([client.get(BASE), client.get(BASE + '/changes', { params: { limit: 30 } })])
-      if (closed) return
+      if (closed || stream !== source) return
       const { state: next, messages: rows } = main.data.data
-      setState(next); setLive(next.live || ''); setChanges(saved.data.data)
+      if (before === revision.current) { setState(next); setLive(next.live || '') }
+      setChanges(saved.data.data)
       // After a long gap, start over from the newest messages instead of leaving a hole.
       const first = rows[0]?.seq
       setMessages((current) => mergeMessages(rows.length && !current.some((m) => m.seq === first || m.seq === first - 1) ? current.filter((m) => m.seq > first) : current, rows))
@@ -45,11 +47,24 @@ export function useAccountant(ready) {
       source = new AuthenticatedEventSource('/api' + BASE + '/stream')
       const on = (name, work) => source.addEventListener(name, (event) => { heard(); work(event.data ? JSON.parse(event.data) : null) })
       heard()
-      on('beat', () => {})
-      on('ready', () => { load().catch((e) => { if (!closed) { setError(problem(e)); again() } }) })
+      // A stream heartbeat alone doesn't establish scheduler or mirror health.
+      const stream = source
+      let checking = false, beats = 0
+      on('beat', async () => {
+        if (++beats % 2 || checking) return
+        const before = revision.current
+        checking = true
+        try {
+          const { data } = await client.get(BASE + '/status', { timeout: 12000 })
+          if (!closed && stream === source && before === revision.current) setState((old) => old && { ...old, ...data.data })
+        } catch {
+          if (!closed && stream === source) again()
+        } finally { checking = false }
+      })
+      on('ready', () => { load(stream).catch((e) => { if (!closed && stream === source) { setError(problem(e)); again() } }) })
       on('message', (message) => setMessages((current) => mergeMessages(current, [message])))
       on('live', (part) => setLive((current) => (part.clear ? '' : current + part.text)))
-      on('state', setState)
+      on('state', (next) => { revision.current++; setState(next) })
       on('change', (change) => setChanges((current) => [change, ...current.filter((c) => c.key !== change.key)].slice(0, 60)))
       source.addEventListener('error', () => {
         if (closed) return
@@ -70,7 +85,7 @@ export function useAccountant(ready) {
     if (saved) setMessages((current) => mergeMessages(current, current.some((m) => m.id === saved.id && m.delivered) ? [] : [saved]))
     return Boolean(saved)
   }, [act])
-  const command = useCallback(async (request) => { const next = await act(request); if (next) setState(next); return Boolean(next) }, [act])
+  const command = useCallback(async (request) => { const next = await act(request); if (next) { revision.current++; setState(next) } return Boolean(next) }, [act])
   const older = useCallback(async () => {
     const rows = await act(() => client.get(BASE + '/messages', { params: { before: oldest.current } }))
     if (rows) { setMessages((current) => mergeMessages(current, rows)); if (rows.length < 80) setAtStart(true) }

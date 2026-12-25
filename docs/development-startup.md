@@ -86,3 +86,33 @@ The ignored root `.env` stores the database-specific local login. See [local dat
 ## Deploying the accountant
 
 For a persistent server using the owner’s ChatGPT/Codex subscription, follow [the deployment guide](deployment.md). Install and authenticate Codex under the backend service account, persist its private CODEX_HOME outside the checkout, and use the single-process production command. Settings and the accountant’s Check plan again control report the host login and Anthropic fallback; local sign-in on this PC does not authenticate a different server.
+
+## Optional Windows recovery
+
+The checkout includes a supervisor. Installing it starts the app and its configured workers, including any enabled accountant. A normal checkout, build or test does not install it. The task runs with the current user's limited interactive token. After reboot it waits for that user to sign in. It cannot operate while the PC is asleep, powered off or signed out. It does not store a Windows password, start MongoDB, open a browser, start a callback tunnel or grant company access.
+
+Use the main checkout, PowerShell 7, the existing local Node installation and dependencies, and the configured loopback ports 3001 and 5173. Keep the checkout, Node and PowerShell paths stable. Check that the database is available and the intended owner, company, accountant settings and monitoring consent are still correct before enabling automatic startup.
+
+Run the read-only command from the root to check the API, database readiness, web app, scheduler and watchdog even when the website is offline.
+
+```powershell
+node scripts/always-on.cjs status
+```
+
+For an explicitly authorized setup, use one action at a time from the root. Install registers a per-user task and requests the first run. Resume enables an existing matching installation. Pause disables automatic launch and recovery before planned maintenance. Uninstall removes the matching task. Neither sends a stop command to running applications. Pause the accountant on its page to stop its automatic decisions. Use Stop for in-flight work. The separately enabled company monitor has its own controls.
+
+```powershell
+pwsh -NoProfile -NonInteractive -WindowStyle Hidden -File scripts/always-on.ps1 -Action Install
+pwsh -NoProfile -NonInteractive -WindowStyle Hidden -File scripts/always-on.ps1 -Action Pause
+pwsh -NoProfile -NonInteractive -WindowStyle Hidden -File scripts/always-on.ps1 -Action Resume
+pwsh -NoProfile -NonInteractive -WindowStyle Hidden -File scripts/always-on.ps1 -Action Uninstall
+```
+
+Task Scheduler retries a missing supervisor every five minutes. The supervisor checks every 20 seconds, confirms a missing process three times, then starts only the missing component. The API must report a connected database before the web app starts. Failure delays grow from 30 seconds to 15 minutes. An unrecognized or unresponsive listener blocks launch. Inspect the listener and database before intervening. A stalled child is never killed by port number. A stale watchdog timestamp (90 seconds) means supervision is unconfirmed. The per-user activation marker and latest diagnostic live under `%LOCALAPPDATA%\\TestDataLab\\supervisor`. An installation that no longer matches this checkout or executable must be inspected before replacement.
+
+### What to verify
+
+- After sign-in check the status command, then the Accountant page. Look for the next due time, a live stream and advancing work. Test pause before any planned interruption. A healthy HTTP response alone cannot prove progress.
+- A scheduled wake more than a minute late is overdue. A missing scheduler heartbeat or a working session without progress for 15 minutes indicates a stall. Recovery checks the current lease, owner, environment and connection. Unavailable providers use the configured fallback and retry times. A lost conversation can start afresh with its retained work. Authentication challenges still require valid sign-in. Check uncertain changes against the original record and audit key before any retry. Browser saves are never automatically clicked again.
+- QuickBooks sync shows current record types, the last overview, outstanding saves and metered use. It follows saved change IDs in bounded pages and checks the provider for outside changes and deletions. A saturated or expired change window needs a scoped full read before omissions count as deletions. A failed or interrupted overview remains provisional. An explicit monitor stop is respected. The fallback runs only for the enabled, continuing accountant with its own active lease and no matching monitor or earlier explicit stop.
+- Bank feed checks compare signed cents and dates one occurrence at a time, plus reconciliation marks, opening and closing balances and the issued statement. A cleared line is distinct from a reconciled one. Duplicate, missing or extra postings and balance disagreements prevent certification. Older count-only evidence needs a fresh ledger check. History and statement files remain available.

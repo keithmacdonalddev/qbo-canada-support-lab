@@ -27,7 +27,7 @@ function fixture(entities = ['Invoice']) {
       assert.equal(filter.environment, scope.environment); assert.equal(filter.realmId, scope.realmId); assert.equal(filter.connectionId, scope.connectionId);
       let limit = Infinity;
       const query = { select() { return query; }, sort() { return query; }, limit(n) { limit = n; return query; }, maxTimeMS() { return query; },
-        lean: async () => [...rows.values()].filter(row => !row.deleted && (typeof filter.entity === 'string' ? row.entity === filter.entity : !filter.entity?.$nin?.includes(row.entity))).slice(0, limit) }; return query;
+        lean: async () => [...rows.values()].filter(row => (filter.qboId ? filter.qboId.$in.includes(row.qboId) : !row.deleted) && (typeof filter.entity === 'string' ? row.entity === filter.entity : !filter.entity?.$nin?.includes(row.entity))).slice(0, limit) }; return query;
     },
     async bulkWrite(ops) {
       if (failBulk) throw new Error('fixture mirror unavailable');
@@ -738,4 +738,135 @@ test('unreadable nightly count evidence cannot stale current CDC, while count mi
  const {sourceFreshness}=require('../src/modules/business-agent-sync'),now=Date.parse('2026-11-01T07:43:00Z'),view={status:'attention',sources:[{entity:'Invoice',status:'current',mode:'cdc',lastSuccessAt:new Date(now).toISOString(),reconcileError:'The nightly count check could not be read; it retries tomorrow night.'}]};
  assert.equal(sourceFreshness(view,{entities:['Invoice'],now}).ready,true);assert.equal(sourceFreshness(view,{now}).ready,true);
  view.sources[0].status='bootstrap';assert.equal(sourceFreshness(view,{entities:['Invoice'],now}).ready,false);
+});
+
+function savedChanges(h, rows) {
+  const ownerId = 'b'.repeat(24);
+  const Changes = {
+    find(filter) {
+      assert.deepEqual({ ...filter, $or: undefined }, { ...scope, ownerId, status: 'saved', $or: undefined });
+      const cursor = filter.$or?.[1];
+      return {
+        select(keys) { assert.equal(keys.includes('record'), false); return this; },
+        sort(sort) { assert.deepEqual(sort, { updatedAt: 1, _id: 1 }); return this; },
+        limit(n) { assert.equal(n, 251); return this; }, maxTimeMS() { return this; },
+        lean: async () => rows.filter(r => !cursor || r.updatedAt > cursor.updatedAt ||
+          +r.updatedAt === +cursor.updatedAt && r._id > cursor._id.$gt).slice(0, 251),
+      };
+    },
+  };
+  h.options = { ...h.options, ownerId, Changes };
+  h.sync = createBusinessAgentSync(h.options);
+}
+
+test('new accountant saves trigger one scoped change read before the normal cadence and never replay stale receipts', async () => {
+  const h = fixture(); await initial(h, 'Invoice', [invoice(1)]);
+  h.advance(10000);
+  savedChanges(h, [
+    { _id: '1', updatedAt: new Date(h.now()), entity: 'invoice', qboId: '1', record: invoice(1) },
+    { _id: '2', updatedAt: new Date(h.now()), entity: 'Invoice', qboId: '2', record: invoice(2) },
+  ]);
+  h.replies.push(h.cdc('Invoice', [{ Id: '1', status: 'Deleted', sparse: true }, invoice(2, { Balance: 90 })]));
+  const result = await h.sync.tick({ maxRequests: 1 });
+  assert.equal(result.status, 'current'); assert.equal(result.pending, false);
+  assert.equal(h.rows.get('Invoice:1').deleted, true); assert.equal(h.rows.get('Invoice:2').record.Balance, 90);
+  assert.equal(h.calls.length, 2); assert.ok(h.calls.every(call => call.method === 'GET'));
+  await createBusinessAgentSync(h.options).tick({ maxRequests: 1 });
+  assert.equal(h.calls.length, 2, 'a committed save page is not read again');
+});
+
+test('a failed save-triggered read retains its obligation and original cursor across a restart', async () => {
+  const h = fixture(); await initial(h, 'Invoice', []);
+  const since = h.state().sources.Invoice.since;
+  h.advance(15000); savedChanges(h, [{ _id: 'ack', updatedAt: new Date(h.now()), entity: 'Invoice' }]);
+  h.replies.push(Object.assign(Error('try later'), { status: 429 }));
+  const failed = await h.sync.tick({ maxRequests: 1 });
+  assert.equal(failed.pending, true); assert.equal(failed.status, 'attention');
+  assert.equal(h.state().sources.Invoice.since, since);
+  await createBusinessAgentSync(h.options).tick({ maxRequests: 1 });
+  assert.equal(h.calls.length, 2, 'does not bypass backoff');
+  h.advance(31000); h.replies.push(h.cdc('Invoice', [invoice(1)]));
+  const result = await createBusinessAgentSync(h.options).tick({ maxRequests: 1 });
+  assert.equal(result.status, 'current'); assert.equal(result.pending, false);
+  assert.equal(h.rows.size, 1);
+});
+
+test('a missing saved ID cannot be cleared by empty CDC and triggers one full read', async () => {
+  const h = fixture(); await initial(h, 'Invoice', []);
+  h.advance(5000); savedChanges(h, [{ _id: 'ack', updatedAt: new Date(h.now()), entity: 'Invoice', qboId: '9' }]);
+  h.replies.push(h.cdc('Invoice', []));
+  const missing = await h.sync.tick({ maxRequests: 1 });
+  assert.equal(missing.pending, true); assert.equal(missing.status, 'catching-up');
+  assert.equal(h.state().sources.Invoice.phase, 'bootstrap');
+  h.advance(5000); h.replies.push(h.query('Invoice', [invoice(9)]), h.cdc('Invoice', []));
+  const recovered = await createBusinessAgentSync(h.options).tick({ maxRequests: 2 });
+  assert.equal(recovered.pending, false); assert.equal(recovered.status, 'current');
+  assert.equal(h.rows.get('Invoice:9').record.Id, '9');
+});
+
+test('receipt backlog drains in bounded keyset pages including equal timestamps and a restart', async () => {
+  const h = fixture(); await initial(h, 'Invoice', []);
+  h.advance(5000);
+  const rows = Array.from({ length: 251 }, (_, i) => ({ _id: String(i).padStart(4, '0'), updatedAt: new Date(h.now()), entity: 'Invoice' }));
+  savedChanges(h, rows);
+  h.replies.push(h.cdc('Invoice', [invoice(1)]));
+  const first = await h.sync.tick({ maxRequests: 1 });
+  assert.equal(first.status, 'catching-up'); assert.equal(first.pending, true);
+  assert.equal(h.state().saves.cursor.id, '0249'); assert.equal(h.calls.length, 2);
+  h.advance(5000); h.replies.push(h.cdc('Invoice', [invoice(2)]));
+  const second = await createBusinessAgentSync(h.options).tick({ maxRequests: 1 });
+  assert.equal(second.pending, false); assert.equal(h.state().saves.cursor.id, '0250');
+  assert.equal(h.calls.length, 3); assert.equal(h.rows.size, 2);
+});
+
+test('a failed summary after new postings supersedes an otherwise fresh prior overview', async () => {
+  const h = fixture();
+  const prior = await initial(h, 'Invoice', [invoice(1)]);
+  assert.equal(prior.status, 'current');
+  h.advance(1000);
+  const state = h.state();
+  state.sources.Invoice.nextAt = null;
+  h.setState(state);
+  h.failSummary(true);
+  h.replies.push(h.cdc('Invoice', [invoice(2)]));
+  const result = await h.sync.tick({ maxRequests: 1 });
+  assert.equal(result.summaryAt, prior.summaryAt);
+  assert.equal(result.status, 'attention');
+  assert.equal(result.company.provisional, true);
+  const retained = require('../src/modules/business-agent-service').publicSync({
+    settings: { monitoring: true }, syncView: { ...result, status: 'current' },
+  }, h.now());
+  assert.equal(retained.status, 'attention');
+  assert.equal(retained.company.provisional, true);
+});
+
+test('restart after a changed source checkpoint rebuilds totals even with no further provider calls', async () => {
+  const h = fixture();
+  const prior = await initial(h, 'Invoice', [invoice(1)]);
+  h.advance(1000);
+  const state = h.state();
+  state.sources.Invoice.nextAt = null;
+  h.setState(state);
+  let checkpoint;
+  const sync = createBusinessAgentSync({ ...h.options, saveState: async value => {
+    if (value.summaryDirty && !checkpoint) checkpoint = copy(value);
+    await h.options.saveState(value);
+  } });
+  h.replies.push(h.cdc('Invoice', [invoice(2)]));
+  await sync.tick({ maxRequests: 1 });
+  assert.equal(checkpoint.company.counts.openInvoices, 1);
+  h.setState(checkpoint);
+  const oldView = require('../src/modules/business-agent-service').publicSync({
+    settings: { monitoring: true }, sync: checkpoint, syncView: prior,
+  }, h.now());
+  assert.equal(oldView.company.provisional, true);
+  assert.notEqual(oldView.status, 'current');
+  const resumed = createBusinessAgentSync(h.options);
+  assert.equal((await resumed.snapshot()).company.provisional, true);
+  const before = h.admitted.length;
+  const view = await resumed.tick({ maxRequests: 1 });
+  assert.equal(h.admitted.length, before);
+  assert.equal(view.company.counts.openInvoices, 2);
+  assert.equal(view.status, 'current');
+  assert.equal(h.state().summaryDirty, undefined);
 });

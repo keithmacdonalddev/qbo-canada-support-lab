@@ -14,6 +14,7 @@ const { createBusinessAgentUsage, reviewPause, reviewOutcome } = require('./busi
 const { DEFAULT_SETTINGS, validateControl, reduceControl, fail, ID } = require('./business-agent-policy');
 const { runAsActor } = require('./actor-context');
 const cadence = require('./business-agent-cadence');
+const { syncBudget, syncWithoutMonitor } = require('../accountant-agent/mirror-status');
 const { businessBlockersFor, blockerBuild, escalateBusinessBlockers } = require('./business-error-detail');
 const management = require('./business-management-review');
 const iso=value=>value?new Date(value).toISOString():null;
@@ -34,7 +35,8 @@ function publicSync(row,clock){
   // The sync publishes how long its summary stays fresh under the adaptive cadence (summaryFreshUntil).
   const summaryStale=view.summaryFreshUntil?clock>at(view.summaryFreshUntil):clock-at(view.summaryAt||view.company?.observedAt||row.sync?.summaryAt||view.lastSuccessAt)>age;
   const stale=!settings.monitoring||!view.lastSuccessAt||sources.some(source=>source.status!=='current')||summaryStale;
-  return {...view,sources,status:view.status==='current'&&stale?'stale':view.status,company:{...(view.company||{}),provisional:stale||view.status!=='current'}};
+  const status=view.summaryError||row.sync?.summaryError?'attention':row.sync?.summaryDirty?'catching-up':view.status==='current'&&stale?'stale':view.status;
+  return {...view,sources,status,company:{...(view.company||{}),provisional:stale||status!=='current'}};
 }
 function createBusinessAgentService(options={}) {
   const now=options.now||(()=>Date.now()),store=options.store||createBusinessAgentStore({...options,now});
@@ -306,14 +308,32 @@ function createBusinessAgentService(options={}) {
     // Each worker run is one review attempt; its id joins the usage row and the terminal event.
     const attemptId=randomUUID(),refresh={requests:0,ms:0,ticks:0};let handedOver=false;
     const syncFor=async()=>{
-      if(!syncer){const client=await access.resolveClient(scope,{signal:controller.signal});syncer=makeSync({client,scope,Records:store.models.Records,loadState:async()=>row.sync,saveState:async next=>{await update({sync:next});},authorize:async()=>{await guard();},signal:controller.signal,now,intervalMs:row.settings.syncIntervalSeconds*1000});}
+      if(!syncer){const client=await access.resolveClient(scope,{signal:controller.signal});syncer=makeSync({client,scope,ownerId,Changes:store.models.Changes,Records:store.models.Records,loadState:async()=>row.sync,saveState:async next=>{await update({sync:next});},authorize:async()=>{await guard();},signal:controller.signal,now,intervalMs:row.settings.syncIntervalSeconds*1000});}
       return syncer;
     };
-    // When current, the next sync waits for the earliest due source (the combined change read is due every
-    // 5 minutes while the day's activity runs, which is all day under rhythm v3), never sooner than the monitoring interval nor later than 15 minutes.
-    const nextSyncAt=view=>{const clock=now(),interval=row.settings.syncIntervalSeconds*1000;if(view.status!=='current')return new Date(clock+5000);return new Date(Math.min(clock+900000,Math.max(clock+interval,at(view.nextDueAt))));};
+    // Poll local save hints even between scheduled CDC observations. A poll with
+    // no new receipt or due source makes no QuickBooks request.
+    const nextSyncAt=view=>{
+      const clock=now(),interval=row.settings.syncIntervalSeconds*1000;
+      if(view.status==='catching-up'||view.pending)return new Date(clock+5000);
+      if(view.status!=='current')return new Date(clock+30000);
+      return new Date(clock+Math.min(900000,interval));
+    };
     let requiredEntities = null;
-    const syncSlice=async(maxRequests,timeoutMs,freshWithinMs,dependencies=null)=>{const view=await (await syncFor()).tick({maxRequests,...(timeoutMs?{timeoutMs}:{}),...(freshWithinMs?{freshWithinMs}:{}),...(dependencies?{requiredEntities:dependencies}:{})});await update({syncView:view,nextSyncAt:nextSyncAt(view)});return view;};
+    const syncSlice=async(maxRequests,timeoutMs,freshWithinMs,dependencies=null)=>{
+      if(store.models.Changes){
+        const budget=await syncBudget(scope,requestMeter);
+        if(!budget.remaining){
+          const view={...publicSync(row,now()),status:budget.unavailable?'unavailable':'budget'};
+          await update({syncView:view,nextSyncAt:new Date(now()+60000)});
+          return view;
+        }
+        maxRequests=Math.min(maxRequests,budget.remaining);
+      }
+      const view=await (await syncFor()).tick({maxRequests,...(timeoutMs?{timeoutMs}:{}),...(freshWithinMs?{freshWithinMs}:{}),...(dependencies?{requiredEntities:dependencies}:{})});
+      await update({syncView:view,nextSyncAt:nextSyncAt(view)});
+      return view;
+    };
     // A write needs its own sources current, with CDC coverage within two minutes.
     // Other monitoring failures remain visible without blocking independent activity.
     const writeReady=(view,dependencies)=>require('./business-agent-sync').sourceFreshness(view,{entities:dependencies,now:now(),withinMs:FRESHNESS.writeWithinMs}).ready;
@@ -465,7 +485,8 @@ function createBusinessAgentService(options={}) {
       await runAsActor(ownerId,async()=>{
         if(at(row.nextSyncAt)<=now()){
           await update({status:row.settings.autonomous?'monitoring':'paused',currentWork:'Synchronizing company changes'});
-          await syncSlice(12);
+          const view=await syncSlice(12);
+          if(['unavailable','budget'].includes(view.status)){handedOver=true;return;}
         }
         // Daily books check (no model): moves the open day forward and records one Trial Balance comparison. Never blocks.
         try{await require('./business-daily-check').runDailyCheck({Calendars:store.models.Calendars,Records:store.models.Records,scope,now,resolveClient:target=>access.resolveClient(target,{signal:controller.signal}),recordEvent:check=>store.event(row,'daily-check','Daily books check',check.summary,{day:check.day,agrees:check.agrees,trialBalance:check.trialBalance||null,receivables:check.receivables||null,payables:check.payables||null,error:check.error||null,qboCalls:check.qboCalls},null,'daily-check:'+check.day+':'+check.checkedAt)});}catch{/* Retried on the next wake; nothing waits on it. */}
@@ -603,11 +624,23 @@ function createBusinessAgentService(options={}) {
       await store.release(row,token,{nextWakeAt}).catch(()=>{});
     }
   }
-  function kick(id){
+  function kick(id,work=worker){
     if(closed||jobs.has(id)||jobs.size>=2)return;
-    const controller=new AbortController(),promise=Promise.resolve().then(()=>worker(id,controller)).catch(()=>{lastScanError='Business monitoring needs storage recovery. Saved controls and cursors are retained.';}).finally(()=>jobs.delete(id));jobs.set(id,{controller,promise});
+    const controller=new AbortController(),promise=Promise.resolve().then(()=>work(id,controller)).catch(()=>{lastScanError='Business monitoring needs storage recovery. Saved controls and cursors are retained.';}).finally(()=>jobs.delete(id));jobs.set(id,{controller,promise});
   }
-  async function scan(){if(closed||scanPromise)return scanPromise;scanPromise=(async()=>{if(typeof store.recoverReviews==='function')await store.recoverReviews();const rows=await store.due();for(const row of rows)kick(String(row._id));lastScanError=null;})().catch(()=>{lastScanError='Business monitoring storage is unavailable.';}).finally(()=>{scanPromise=null;});return scanPromise;}
+  async function scan(){
+    if(closed||scanPromise)return scanPromise;
+    scanPromise=(async()=>{
+      if(typeof store.recoverReviews==='function')await store.recoverReviews();
+      const rows=await store.due();
+      for(const row of rows)kick(String(row._id));
+      if(store.models?.Accountants)kick('accountant-mirror',(_,controller)=>syncWithoutMonitor({
+        models:store.models,now,signal:controller.signal,meter:requestMeter,accessFor,makeSync,
+      }));
+      lastScanError=null;
+    })().catch(()=>{lastScanError='Business monitoring storage is unavailable.';}).finally(()=>{scanPromise=null;});
+    return scanPromise;
+  }
   // Opt-in only: source publication does not activate native banking work.
   const bankingLoop=options.bankingLoop || (process.env.BANKING_OPERATOR_ENABLED==='true' ? require('./banking-accountant-tools').createBankingRuntime().loop : null);
   const bankInstructionLoop=options.bankInstructionLoop || null;

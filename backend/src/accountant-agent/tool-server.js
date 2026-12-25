@@ -64,6 +64,8 @@ function createToolServer({ broker, browser, bank, book, bankUser, linkedBankEve
     const parts = []; let size = 0;
     req.on('data', part => { size += part.length; if (size > MAX) { req.destroy(); return; } parts.push(part); });
     req.on('end', async () => {
+      // A slow upload can outlive the turn that began it.
+      if (!allowed(req.headers['x-accountant-key'])) return reply(403, { error: 'This working session has ended.' });
       let input; try { input = JSON.parse(Buffer.concat(parts).toString('utf8')); } catch { return reply(400, { error: 'Unreadable request.' }); }
       if (typeof input?.name !== 'string' || !Object.hasOwn(functions, input.name) || !Array.isArray(input.args)) return reply(400, { error: 'Unknown helper command.' });
       try { reply(200, { data: await asOwner(() => functions[input.name](...input.args)) ?? null }); }

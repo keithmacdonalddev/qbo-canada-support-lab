@@ -130,19 +130,20 @@ function publicSnapshot(state, entities, clock, intervalMs) {
     return { entity, status: current ? 'current' : row.status === 'current' ? 'stale' : row.status, mode: row.mode, refreshing, refreshEverySeconds: cadence / 1000, freshUntil: completedAt === null ? null : iso(completedAt + freshFor), count: row.count || 0,
       observed: row.observed || 0, lastSuccessAt: row.lastSuccessAt || null, error: row.error || null, ...(row.reconcileError ? { reconcileError: row.reconcileError } : {}) };
   });
-  const complete = sources.every(row => row.status === 'current');
+  const pending = Boolean(state.saves?.more || Object.keys(state.saves?.pending || {}).length);
+  const complete = !pending && sources.every(row => row.status === 'current');
   // The company summary is refreshed after every observation, so it shares the change-read window
   // (or, with no change-tracked sources, the longest snapshot window).
   const windows = sources.filter(row => row.refreshEverySeconds).map(row => ({ cdc: row.mode !== 'snapshot', ms: row.refreshEverySeconds * 2000 }));
   const summaryWindow = Math.max(intervalMs * 4, 120000, ...(windows.some(row => row.cdc) ? windows.filter(row => row.cdc) : windows).map(row => row.ms));
-  const summaryFresh = stamp(state.summaryAt) !== null && stamp(state.summaryAt) <= clock && clock - stamp(state.summaryAt) <= summaryWindow;
+  const summaryFresh = !state.summaryDirty && stamp(state.summaryAt) !== null && stamp(state.summaryAt) <= clock && clock - stamp(state.summaryAt) <= summaryWindow;
   // When the next source read is due (a source without a saved schedule is due now).
   const nextDueAt = entities.reduce((min, entity) => Math.min(min, stamp(state.sources?.[entity]?.nextAt) ?? clock), Infinity);
   const error = sources.some(row => ['error', 'saturated'].includes(row.status)) || Boolean(state.summaryError);
   const amountProblem = ['attention', 'resyncing'].includes(state.amountReconciliation?.status);
-  return { status: amountProblem ? 'attention' : complete && summaryFresh ? 'current' : error ? 'attention' : sources.some(row => row.status === 'stale') ? 'stale' : 'catching-up',
+  return { pending, status: amountProblem || error ? 'attention' : complete && summaryFresh ? 'current' : sources.some(row => row.status === 'stale') ? 'stale' : 'catching-up',
     lastSuccessAt: complete ? sources.map(row => row.lastSuccessAt).sort()[0] : null, sources,
-    company: { ...(state.company || { counts: {}, totals: {}, recent: [] }), provisional: !complete || !summaryFresh || amountProblem },
+    company: { ...(state.company || { counts: {}, totals: {}, recent: [] }), provisional: !complete || !summaryFresh || amountProblem || error },
     amountReconciliation: state.amountReconciliation ? copy(state.amountReconciliation) : null,
     summaryAt: state.summaryAt || null, summaryFreshUntil: stamp(state.summaryAt) === null ? null : iso(stamp(state.summaryAt) + summaryWindow), summaryError: state.summaryError || null, nextDueAt: Number.isFinite(nextDueAt) ? iso(nextDueAt) : null };
 }
@@ -176,9 +177,10 @@ function originalClient(client, scope) {
   const base = 'https://' + (scope.environment === 'production' ? 'quickbooks.api.intuit.com' : 'sandbox-quickbooks.api.intuit.com') + '/v3/company/' + scope.realmId;
   if (!(client instanceof QBOClient) || client.query !== QBOClient.prototype.query || client.apiCall !== QBOClient.prototype.apiCall || client.apiBase !== base || String(client.realmId) !== scope.realmId || String(client.connection?._id) !== scope.connectionId || String(client.connection?.realmId) !== scope.realmId || client.connection?.status !== 'active') throw fail('The synchronization client no longer matches the selected company.');
 }
-function createBusinessAgentSync({ client, scope, Records, loadState, saveState, authorize, signal, now = () => Date.now(), entities = ENTITIES, homeCurrency = null, intervalMs = 30000, assertClient = originalClient }) {
+function createBusinessAgentSync({ client, scope, Records, Changes = null, ownerId = null, loadState, saveState, authorize, signal, now = () => Date.now(), entities = ENTITIES, homeCurrency = null, intervalMs = 30000, assertClient = originalClient }) {
   scope = scoped(scope);
   if (!client || typeof client.query !== 'function' || typeof client.apiCall !== 'function' || !Records || [loadState, saveState, authorize, now, assertClient].some(fn => typeof fn !== 'function') || !Array.isArray(entities) || !entities.length || new Set(entities).size !== entities.length || entities.some(entity => !ENTITIES.includes(entity)) || (homeCurrency !== null && !/^[A-Z]{3}$/.test(homeCurrency)) || !Number.isInteger(intervalMs) || intervalMs < 1000 || intervalMs > 3600000) throw new TypeError('Company sync needs concrete scoped adapters and supported sources.');
+  if (Changes && !/^[a-f0-9]{24}$/.test(ownerId || '')) throw new TypeError('Saved change monitoring needs a scoped owner.');
   let ticking = null, observedHomeCurrency = homeCurrency;
   async function check() { signal?.throwIfAborted(); assertClient(client, scope); await authorize(); signal?.throwIfAborted(); assertClient(client, scope); }
   async function stateRead() {
@@ -310,8 +312,87 @@ function createBusinessAgentSync({ client, scope, Records, loadState, saveState,
       proof.checks[key] = next; proof.checkedAt = checkedAt; proof.status = amounts.amountStatus(proof.checks); await save(state);
     }
   }
+  // A scoped save is a wake-up hint, never an authoritative snapshot. In particular a
+  // screen adoption can be partial and its record may already have been deleted outside
+  // this app. Re-read through the same client, request allowance and generation fence.
+  async function noticeSaves(state) {
+    if (!Changes) return;
+    const old = state.saves?.cursor;
+    const filter = { ...scope, ownerId, status: 'saved' };
+    if (old) filter.$or = [{ updatedAt: { $gt: new Date(old.at) } }, { updatedAt: new Date(old.at), _id: { $gt: old.id } }];
+    const page = await Changes.find(filter).select('_id entity updatedAt qboId').sort({ updatedAt: 1, _id: 1 }).limit(251).maxTimeMS(3000).lean();
+    await check();
+    if (!page.length) return;
+    const saves = state.saves ||= { pending: {} };
+    saves.more = page.length > 250;
+    for (const row of page.slice(0, 250)) {
+      const at = new Date(row.updatedAt).getTime();
+      if (!Number.isFinite(at) || !row._id || at > now() + 300000) throw fail('A saved change has no reliable observation time.');
+      saves.cursor = { at: iso(at), id: String(row._id) };
+      const name = String(row.entity).toLowerCase().replace(/^creditcardpaymenttxn$/, 'creditcardpayment');
+      const entity = entities.find(value => value.toLowerCase() === name);
+      if (!entity) continue; // Only the published structured sources are mirrored.
+      const source = state.sources[entity];
+      if (source && badCursor(source, entity)) throw fail('A saved source cursor is invalid.');
+      if (source?.phase === 'incremental' && stamp(source.startedAt) > at) continue;
+      const pending = saves.pending[entity] ||= { ids: [] };
+      pending.at = iso(at);
+      if (QID.test(row.qboId || '') && pending.ids) {
+        const saved = pending.ids.find(item => item.id === row.qboId);
+        if (saved) saved.at = iso(at);
+        else if (pending.ids.length < 250) pending.ids.push({ id: row.qboId, at: iso(at) });
+        else pending.ids = null; // Bounded state. Require a complete generation after this batch.
+      }
+      if (!source || source.phase !== 'incremental') continue;
+      if (source.status === 'current') {
+        source.status = 'catching-up';
+        source.nextAt = null;
+      }
+      // On first deployment some acknowledgements can predate the saved CDC window.
+      // Rewind that source only. An expired window uses normal full-read recovery.
+      if (!SNAPSHOT_ONLY.has(entity) && stamp(source.since) > at - OVERLAP_MS) {
+        source.since = iso(at - OVERLAP_MS);
+        source.solo = true;
+      }
+    }
+    // Checkpoint the page and the refresh obligations together. A crash cannot skip a page.
+    await save(state);
+  }
+  async function finishSaves(state) {
+    if (!state.saves) return;
+    let changed = false;
+    for (const [entity, { at, ids }] of Object.entries(state.saves.pending)) {
+      const source = state.sources[entity];
+      if (source?.phase !== 'incremental' || source.status !== 'current') continue;
+      const readAt = SNAPSHOT_ONLY.has(entity) ? source.startedAt : source.readAt;
+      if (stamp(source.startedAt) >= stamp(at)) {
+        // A completed replacement also proves an already-removed record was absent.
+        delete state.saves.pending[entity];
+      } else if (stamp(readAt) >= stamp(at)) {
+        // A successful CDC response alone cannot prove it included a known save.
+        // A later tombstone counts as evidence. A missing ID requires a full read.
+        const seen = ids?.length ? await Records.find({ ...scope, entity, qboId: { $in: ids.map(item => item.id) } })
+          .select('qboId lastReadStartedAt').limit(ids.length).maxTimeMS(3000).lean() : [];
+        await check();
+        if (ids && ids.every(item => stamp(source.startedAt) >= stamp(item.at) || seen.some(row => row.qboId === item.id && new Date(row.lastReadStartedAt).getTime() >= stamp(item.at)))) {
+          delete state.saves.pending[entity];
+        } else {
+          state.sources[entity] = sourceStart(entity, now(), source);
+          state.saves.pending[entity].ids = [];
+        }
+      } else { source.status = 'catching-up'; source.nextAt = null; }
+      changed = true;
+    }
+    if (changed) await save(state);
+  }
   async function perform() {
-    const state = await stateRead(); const activeEntities = perform.requiredEntities || entities; observedHomeCurrency = state.homeCurrency || homeCurrency; let attempts = 0, requests = 0, changed = false, observedSource = false;
+    const state = await stateRead(); const activeEntities = perform.requiredEntities || entities; observedHomeCurrency = state.homeCurrency || homeCurrency; let attempts = 0, requests = 0, changed = Boolean(state.summaryDirty), observedSource = false;
+    // A crash after advancing a source must not let a subsequent empty read
+    // renew the old totals. Clear this flag only with the rebuilt overview.
+    const checkpoint = async () => {
+      if (changed) state.summaryDirty = true;
+      await save(state);
+    };
     const controller = new AbortController(), abort = () => controller.abort();
     if (signal?.aborted) abort(); else signal?.addEventListener('abort', abort, { once: true });
     const deadline = setTimeout(abort, perform.timeoutMs); deadline.unref?.();
@@ -324,6 +405,7 @@ function createBusinessAgentSync({ client, scope, Records, loadState, saveState,
     });
     const control = { signal: controller.signal, beforeAttempt: async () => { controller.signal.throwIfAborted(); await check(); if (attempts >= maxRequests) throw Object.assign(fail('This sync slice has used its request allowance.'), { allowance: true }); attempts++; }, onFailure: () => {} };
     try {
+      if (!perform.requiredEntities) await noticeSaves(state);
       if (!perform.requiredEntities && prepareAmounts(state)) await save(state);
       // One combined change read covers every incremental change-tracked source that is not
       // being read on its own. It runs when any of them is due, and each covered source is then
@@ -348,8 +430,8 @@ function createBusinessAgentSync({ client, scope, Records, loadState, saveState,
           else {
             for (const entity of members) { await persistRows(entity, parsed.byEntity[entity], originals[entity], started, now()); changed ||= parsed.byEntity[entity].length > 0; }
             const clock = now(), nextSince = iso(Math.min(started, parsed.serverTime) - OVERLAP_MS), success = iso(clock), everyMs = refreshInterval(members[0], intervalMs, clock), next = iso(clock + everyMs);
-            for (const entity of members) { const { failures, ...kept } = originals[entity]; state.sources[entity] = { ...kept, phase: 'incremental', status: 'current', error: null, since: nextSince, lastSuccessAt: success, everyMs, nextAt: next, reconciledOn: kept.reconciledOn || localParts(clock).date }; }
-            await save(state); observedSource = true;
+            for (const entity of members) { const { failures, ...kept } = originals[entity]; state.sources[entity] = { ...kept, phase: 'incremental', status: 'current', error: null, since: nextSince, readAt: iso(started), lastSuccessAt: success, everyMs, nextAt: next, reconciledOn: kept.reconciledOn || localParts(clock).date }; }
+            await checkpoint(); observedSource = true;
           }
         } catch (error) {
           signal?.throwIfAborted();
@@ -420,12 +502,13 @@ function createBusinessAgentSync({ client, scope, Records, loadState, saveState,
             // A completed full read counts as reconciled for its Halifax day.
             if (source.phase === 'catchup') { await finishGeneration(entity, source, now()); changed = true; source.reconciledOn = localParts(now()).date; delete source.reconcileError; }
             source.phase = 'incremental'; source.status = 'current'; source.error = null; delete source.solo;
+            source.readAt = iso(started);
             source.since = iso(Math.min(started, parsed.serverTime) - OVERLAP_MS);
             const clock = now(); source.everyMs = refreshInterval(entity, intervalMs, clock); source.lastSuccessAt = iso(clock); source.nextAt = iso(clock + source.everyMs);
             source.reconciledOn ||= localParts(clock).date;
           }
           delete source.failures;
-          await save(state); observedSource = true;
+          await checkpoint(); observedSource = true;
         } catch (error) {
           signal?.throwIfAborted();
           // Keep original cursor and never claim a partially persisted source current.
@@ -433,11 +516,12 @@ function createBusinessAgentSync({ client, scope, Records, loadState, saveState,
           await save(state); if (controller.signal.aborted) break;
         }
       }
+      await finishSaves(state);
       if (changed || !state.company || !state.summaryAt || state.summaryError) {
         try {
           await check(); state.company = await summarizeCompanyMirror({ Records, scope, homeCurrency: observedHomeCurrency, now });
           for (const source of Object.values(state.sources)) if (source.status === 'current') source.count = state.company.entityCounts[source.entity] || 0;
-          state.summaryAt = iso(now()); state.summaryError = null; await save(state);
+          state.summaryAt = iso(now()); state.summaryError = null; delete state.summaryDirty; await save(state);
         } catch (error) { signal?.throwIfAborted(); state.summaryError = 'The company summary could not be refreshed. Earlier figures may be stale.'; await save(state); }
       }
       if (!changed && observedSource && state.company && state.summaryAt && !state.summaryError) { state.summaryAt = iso(now()); await save(state); }

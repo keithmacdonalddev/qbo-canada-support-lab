@@ -14,6 +14,10 @@ function createAccountantRouter({ service = () => require('../accountant-agent/s
   };
   const action = work => async (req, res) => { try { res.json({ data: await work(req) }); } catch (error) { refuse(res, error); } };
   router.get('/', action(async req => ({ state: await service().state(req.user), messages: await service().history(req.user, req.query) })));
+  router.get('/status', action(async req => {
+    const { health, sync, status, recovering, turn, next, worker, problem, holdUntil, limitedUntil, continuing, enabled } = await service().state(req.user);
+    return { health, sync, status, recovering, turn, next, worker, problem, holdUntil, limitedUntil, continuing, enabled };
+  }));
   router.get('/messages', action(req => service().history(req.user, req.query)));
   router.get('/changes', action(req => service().changes(req.user, req.query)));
   router.post('/messages', action(req => service().send(req.user, req.body || {})));

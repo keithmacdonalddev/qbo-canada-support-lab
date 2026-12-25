@@ -40,5 +40,7 @@ const schema = new mongoose.Schema({
 schema.index({ environment: 1, realmId: 1, at: -1 });
 schema.index({ environment: 1, realmId: 1, inputHash: 1, at: 1 });
 schema.index({ environment: 1, realmId: 1, status: 1 });
+// Bounded save pages in commit order, including timestamps shared by a batch.
+schema.index({ environment: 1, realmId: 1, connectionId: 1, ownerId: 1, status: 1, updatedAt: 1, _id: 1 });
 schema.index({ environment: 1, realmId: 1, bankEventId: 1 }, { sparse: true });
 module.exports = mongoose.model('AccountantChange', schema);

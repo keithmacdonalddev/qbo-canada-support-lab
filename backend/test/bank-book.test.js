@@ -165,7 +165,7 @@ test('annual checks cover only elapsed periods and preserve prior statement evid
     broker: { get: async () => ({ AccountType: 'Bank', Name: 'Bank' }), report: async (_, options) => {
       calls.push([options.start_date, options.end_date]);
       return options.start_date === '2025-12-01' ? ledger(options, [['2025-12-30', 55, 'R']], 0)
-        : ledger(options, [['2026-01-03', -55, 'C']], 55);
+        : ledger(options, [['2026-01-03', -55, 'C', '2']], 55);
     } } });
   await book.openAccount({ accountId: '7', openedOn: '2025-12-01' });
   await book.addLines('7', [line('one', '2025-12-30', 55), line('two', '2026-01-03', -55)]);
@@ -187,4 +187,19 @@ test('a company change during transfer scanning never adopts the other companyâ€
   await book.openAccount({ accountId: '7', openedOn: '2025-01-01' });
   await refuses(book.checkBooks('7'), /company changed/);
   assert.equal(adopted, false);
+});
+
+test('one transaction cannot certify two dates across the annual report boundary', async () => {
+  const book = createBankBook({ scope: () => ({ environment: 'sandbox', realmId: '2' }), models: store(),
+    today: () => '2026-02-01', otherLedger: async () => false,
+    broker: { get: async () => ({ AccountType: 'Bank', Name: 'Bank' }),
+      report: async (_, options) => options.start_date === '2025-12-01'
+        ? ledger(options, [['2025-12-30', 55, 'R', '81']], 0)
+        : ledger(options, [['2026-01-03', 55, 'R', '81']], 55) } });
+  await book.openAccount({ accountId: '7', openedOn: '2025-12-01' });
+  await book.addLines('7', [line('one', '2025-12-30', 55), line('two', '2026-01-03', 55)]);
+  await book.statement('7', '2025-12');
+  await book.statement('7', '2026-01');
+  await refuses(book.checkBooks('7'), /conflicting dates/);
+  assert.equal((await book.months('7')).monthsReconciled, 0);
 });

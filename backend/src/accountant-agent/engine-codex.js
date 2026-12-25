@@ -17,9 +17,9 @@ const NOTE = '\n\nAny AGENTS.md text in this session was written for coding chat
 // How a failed session is described to the service.
 function classify({ info = null, text = '', limit = null, code = null }) {
   const name = typeof info === 'string' ? info : info && typeof info === 'object' ? Object.keys(info)[0] : '';
-  if (limit || /usageLimitExceeded|SpendLimitExceeded|sessionBudgetExceeded/.test(name) || /hit your usage limit|usage limit reached/i.test(text)) return 'limit';
-  if (/no rollout found|thread not found/i.test(text) || name === 'contextWindowExceeded') return 'lost-session';
-  if (name === 'unauthorized' || /not logged in|login required|401 unauthorized|refresh token/i.test(text)) return 'signed-out';
+  if (limit || /usageLimitExceeded|spendLimitExceeded|sessionBudgetExceeded/i.test(name) || /hit your usage limit|usage limit reached/i.test(text)) return 'limit';
+  if (/no rollout found|thread (?:not found|has expired|expired)|session (?:has )?expired|no saved (?:thread|rollout)/i.test(text) || name === 'contextWindowExceeded') return 'lost-session';
+  if (name === 'unauthorized' || /not logged in|login required|401 unauthorized|refresh token|authentication required|access token (?:has )?expired/i.test(text)) return 'signed-out';
   if (/serverOverloaded|rateLimitExceeded|internalServerError|httpConnectionFailed|responseStream|responseTooManyFailedAttempts|policyCapacityUnavailable/.test(name)) return 'busy';
   return code === 'silent' ? 'silent' : 'failed';
 }
@@ -111,7 +111,7 @@ function startSession({ codex = require('../modules/codex-cli').resolveExecutabl
         turn = null; last = params.turn;
         // What a finished turn was opened with has been read, whether or not that was reported.
         if (last.status === 'completed' && waiting.delete(openedWith)) handlers.onDelivered?.(openedWith);
-        if (last.status === 'failed') { failure = { info: last.error?.codexErrorInfo, text: last.error?.message || '' }; close(); } else if (stopped) close(); else maybeClose();
+        if (last.status === 'failed' || !stopped && last.status === 'interrupted') { failure = { info: last.error?.codexErrorInfo, text: last.error?.message || '' }; close(); } else if (stopped) close(); else maybeClose();
         break;
     }
   }

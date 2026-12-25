@@ -5,7 +5,7 @@ import { Button } from '../components/ui/button'
 import { Markdown } from '../components/ui/markdown'
 import { useConnection } from '../context/ConnectionContext'
 import { useAccountant } from '../lib/useAccountant'
-import { describeState, groupMessages, quickBooksLink, took } from '../lib/accountant.mjs'
+import { canStop, describeState, describeSync, groupMessages, quickBooksLink, took } from '../lib/accountant.mjs'
 import { dayLabel, timeOfDay } from '../lib/format'
 import '../styles/accountant.css'
 
@@ -176,6 +176,19 @@ function Changes({ changes, counts }) {
   )
 }
 
+function SyncStatus({ sync, connected }) {
+  const view = describeSync(sync, connected)
+  return (
+    <section className="acc-sync" aria-label="QuickBooks sync">
+      <h2>QuickBooks sync <span>{view.title}</span></h2>
+      <p>{view.detail}</p>
+      {view.coverage && <p>{view.coverage}</p>}
+      {view.pending && <p className="acc-notice">{view.pending}</p>}
+      {view.requests && <p>{view.requests}</p>}
+    </section>
+  )
+}
+
 function Conversation({ ready }) {
   const acc = useAccountant(ready), { state, messages, live } = acc
   const [settings, setSettings] = useState(false), [now, setNow] = useState(() => Date.now()), [away, setAway] = useState(false)
@@ -190,14 +203,15 @@ function Conversation({ ready }) {
   }, [messages, live])
   const onScroll = () => { const node = scroller.current, end = node.scrollHeight - node.scrollTop - node.clientHeight < 80; following.current = end; setAway(!end) }
   const older = async () => { const node = scroller.current; anchor.current = node.scrollHeight - node.scrollTop; following.current = false; await acc.older() }
-  const working = state?.status === 'working', view = describeState(state, now)
+  const working = canStop(state)
+  const view = !ready ? { title: 'Waiting for connection', tone: 'muted' } : !state && acc.error ? { title: 'Offline', tone: 'danger' } : describeState(state, now, acc.connected)
   const off = state?.status === 'off'
   return (
     <div className="acc">
       <section className="acc-main" aria-label="Conversation with your accountant">
         <header className="acc-head">
           <div className="acc-state" role="status">
-            <span className={'acc-dot acc-dot--' + view.tone + (working ? ' acc-dot--live' : '')} aria-hidden="true" />
+            <span className={'acc-dot acc-dot--' + view.tone + (working && acc.connected && view.tone === 'ok' ? ' acc-dot--live' : '')} aria-hidden="true" />
             <h1>Accountant</h1><strong>{view.title}</strong><span className="acc-state-detail">{view.detail}</span>
           </div>
           <div className="acc-actions">
@@ -220,7 +234,7 @@ function Conversation({ ready }) {
               return <div key={item.id} className="acc-item">{(!previous || dayLabel(previous.at) !== day) && <h2 className="acc-day">{day}</h2>}<Entry item={item} /></div>
             })}
             {live && <div className="acc-text"><Markdown text={live} /></div>}
-            {working && !live && !messages.at(-1)?.step?.running && <p className="acc-thinking"><LoaderCircle className="acc-spin" aria-hidden="true" />Thinking</p>}
+            {state?.turn && acc.connected && !live && !messages.at(-1)?.step?.running && <p className="acc-thinking"><LoaderCircle className="acc-spin" aria-hidden="true" />Thinking</p>}
           </div>
         </div>
         <div className="acc-foot">
@@ -231,6 +245,7 @@ function Conversation({ ready }) {
       </section>
       <aside className="acc-side" aria-label="What the accountant has done">
         {working && state.next?.why && <section><h2>Next</h2><p>{state.next.why}</p></section>}
+        {state && !off && <SyncStatus sync={state.sync} connected={acc.connected} />}
         <Changes changes={acc.changes} counts={state?.counts} />
         {state?.plans?.map((plan) => <Usage key={plan.name} name={plan.name} usage={plan.usage} credits={plan.credits} />)}
       </aside>

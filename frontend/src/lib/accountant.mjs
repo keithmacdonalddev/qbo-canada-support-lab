@@ -31,8 +31,34 @@ export function when(value, now = Date.now()) {
   const sameDay = new Date(at).toDateString() === new Date(now).toDateString()
   return sameDay ? 'at ' + time(at) : new Date(at).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' }) + ', ' + time(at)
 }
-export function describeState(state, now = Date.now()) {
+const stamp = value => new Date(value).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+export function describeSync(sync, connected) {
+  if (!connected) return { title: 'Offline', detail: 'Waiting to check QuickBooks.' }
+  const titles = { current: 'Up to date', stale: 'Out of date', attention: 'Check needed', 'catching-up': 'Catching up',
+    paused: 'Paused', 'not-configured': 'Not set up', budget: 'Monthly limit reached' }
+  const title = titles[sync?.status] || 'Unavailable'
+  const detail = sync?.observedAt ? 'Last overview ' + stamp(sync.observedAt) : 'No verified overview yet.'
+  const budget = sync?.budget
+  return { title, detail, coverage: Number.isInteger(sync?.total) ? sync.current + ' of ' + sync.total + ' record types current' : '',
+    pending: sync?.pending ? 'Saved changes are waiting to sync.' : '',
+    requests: !budget || budget.unavailable ? 'Request use unavailable.' :
+      budget.sync.toLocaleString() + ' sync requests today · ' + budget.meteredMonth.toLocaleString() + ' of ' + budget.allowance.toLocaleString() + ' metered requests this month' }
+}
+export function canStop(state) {
+  return Boolean(state && (state.status === 'working' || state.recovering || state.health?.status === 'working'))
+}
+
+export function describeState(state, now = Date.now(), connected = true) {
+  if (!connected && state) return { tone: 'danger', title: 'Offline', detail: 'Last known activity shown. Reconnecting…' }
   if (!state) return { tone: 'muted', title: 'Loading', detail: '' }
+  const health = state.health?.status
+  if (health === 'stalled') return { tone: 'danger', title: 'Stalled', detail: 'Progress stopped. Checking for a safe restart.' }
+  if (health === 'offline') return { tone: 'danger', title: 'Offline', detail: 'The accountant is unavailable.' }
+  if (health === 'attention' && !state.problem) return { tone: 'attention', title: 'Check needed', detail: 'Check the company connection and recent activity.' }
+  if (health === 'elsewhere') return { tone: 'muted', title: 'Another session', detail: 'Another process holds the accountant lease.' }
+  if (health === 'working' && !state.turn) return { tone: 'attention', title: 'Recovering', detail: 'Checking interrupted changes.' }
+  if (state.status === 'waiting' && (health === 'overdue' || !state.next?.at || now - Date.parse(state.next.at) >= 60000))
+    return { tone: 'attention', title: 'Overdue', detail: state.next?.at ? 'Due ' + stamp(state.next.at) : 'No next run scheduled.' }
   const next = state.next ? (state.next.why || 'Carry on with the business') : ''
   switch (state.status) {
     case 'working': return { tone: 'ok', title: state.turn?.stopping ? 'Stopping' : 'Working', detail: (state.worker ? 'with ' + state.worker.name + (state.worker.backup ? ' (backup) ' : ' ') : '') + 'since ' + time(state.turn.startedAt) }

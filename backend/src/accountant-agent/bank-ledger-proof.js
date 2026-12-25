@@ -132,12 +132,18 @@ function byMonth(rows) {
 
 // One report per calendar year. A malformed response never contributes partial proof.
 async function verifyBooks({ account, months, bank, through, report, sha }) {
-  const groups = byMonth(bank), results = {};
+  const groups = byMonth(bank), results = {}, dates = new Map();
   let from = account.openedOn;
   while (from <= through) {
     const year = from.slice(0, 4), end = year === through.slice(0, 4) ? through : year + '-12-31';
     const raw = await report('GeneralLedger', { account: account.accountId, start_date: from, end_date: end, accounting_method: 'Accrual', columns });
     const ledger = readLedger(raw, account, from, end), entries = byMonth(ledger.entries);
+    // Split postings can share a transaction. That transaction cannot have
+    // different dates, even when the postings are in separate annual reports.
+    for (const { identity, date } of ledger.entries) {
+      requireEvidence(!dates.has(identity) || dates.get(identity) === date, 'one transaction has conflicting dates');
+      dates.set(identity, date);
+    }
     let balance = ledger.opening;
     for (const month of months.filter(m => m.month.startsWith(year))) {
       const rows = groups.get(month.month) || [], posted = entries.get(month.month) || [];

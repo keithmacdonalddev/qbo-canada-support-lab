@@ -42,9 +42,32 @@ function faultOf(payload) {
 function recordIn(entity, payload, allowTaxCode = true) {
   if (!payload) return null;
   const wanted = (REPLY_NAMES[entity.toLowerCase()] || entity.split('/').pop()).toLowerCase();
-  const hit = Object.entries(payload).find(([key, value]) => key.toLowerCase() === wanted && isPlain(value));
-  if (hit) return hit[1];
-  return allowTaxCode && payload.TaxCodeId ? { ...payload, Id: String(payload.TaxCodeId) } : null;
+  const hits = Object.entries(payload).filter(([key]) => key.toLowerCase() === wanted);
+  if (hits.length) return hits.length === 1 && isPlain(hits[0][1]) ? hits[0][1] : null;
+  return allowTaxCode && entity.toLowerCase() === 'taxservice/taxcode' && usableId(payload.TaxCodeId)
+    ? { ...payload, Id: String(payload.TaxCodeId) } : null;
+}
+function usableId(id) {
+  return typeof id === 'string' ? /^[1-9]\d{0,29}$/.test(id) : Number.isSafeInteger(id) && id > 0;
+}
+function confirms(row, record) {
+  if (!isPlain(record) || !usableId(record.Id)) return false;
+  if (row.op === 'delete' ? record.status !== 'Deleted' : record.status === 'Deleted') return false;
+  if (row.op === 'create' || row.op === 'attach') return true;
+  try {
+    const payload = JSON.parse(row.body);
+    if (!usableId(payload.Id) || String(record.Id) !== String(payload.Id)) return false;
+    if (row.op === 'delete') return true;
+    // Looking up the same Id proves identity only. Confirm the new version
+    // and the operation itself before closing an interrupted edit.
+    const { matchesVoid, matchesRequest } = require('../modules/general-write-recovery');
+    if (row.op === 'void') return matchesVoid({ payload, before: row.before }, record);
+    const versions = [row.before?.SyncToken, payload.SyncToken, record.SyncToken];
+    return row.op === 'update' && versions.every(value => /^(0|[1-9]\d{0,63})$/.test(String(value))) &&
+      BigInt(record.SyncToken) > BigInt(payload.SyncToken) && BigInt(record.SyncToken) > BigInt(row.before.SyncToken) &&
+      Object.keys(payload).some(key => !['Id', 'SyncToken', 'sparse'].includes(key)) &&
+      matchesRequest(payload, record, row.entity);
+  } catch { return false; }
 }
 function summarize(entity, record) {
   if (!record) return entity;
@@ -62,7 +85,7 @@ function createQboBroker({
   agent, Changes = require('../models/AccountantChange'), Connections = require('../models/Connection'),
   environment = () => require('../config').qbo.environment, createClient = connection => new (require('../modules/qbo-client').QBOClient)(connection),
   bank = null, bankEvent = async () => true, audit = require('../middleware/auditLogger').createAuditEntry, onChange = () => {}, now = () => Date.now(), pause = wait,
-  slot = require('../modules/business-writer-fence').withCompanyRequestSlot,
+  slot = require('../modules/business-writer-fence').withCompanyRequestSlot, authorize = async () => {},
 } = {}) {
   const inflight = new Map();
   let admission = Promise.resolve();
@@ -71,11 +94,12 @@ function createQboBroker({
 
   // Rule 1. Read again for every request, so a disconnected or changed company stops at once.
   async function company() {
-    const { realmId, ownerId, environment: expected } = agent();
+    await authorize();
+    const { realmId, ownerId, environment: expected, connectionId } = agent();
     if (environment() !== expected) throw fail('The app is now set to a different QuickBooks environment.', 'ACCOUNTANT_COMPANY', 409);
     const connection = await Connections.findOne({ userId: ownerId, status: 'active' }).sort({ updatedAt: -1 });
     if (!connection) throw fail('QuickBooks is not connected. The owner needs to reconnect it in Settings.', 'ACCOUNTANT_COMPANY', 409);
-    if (String(connection.realmId) !== realmId) throw fail('The connected QuickBooks company is not the one this accountant works for.', 'ACCOUNTANT_COMPANY', 409);
+    if (String(connection.realmId) !== realmId || connectionId && String(connection._id) !== connectionId) throw fail('The connected QuickBooks company is not the one this accountant works for.', 'ACCOUNTANT_COMPANY', 409);
     const client = createClient(connection);
     if (String(client.realmId) !== realmId || !client.apiBase.endsWith('/v3/company/' + realmId)) throw fail('The QuickBooks client points at another company.', 'ACCOUNTANT_COMPANY', 409);
     return { client, scope: { environment: expected, realmId, connectionId: String(connection._id) }, ownerId };
@@ -99,7 +123,7 @@ function createQboBroker({
   async function byId(entity, id) {
     const payload = await read(entity.toLowerCase() + '/' + id);
     const record = recordIn(entity, payload, false);
-    if (!['string', 'number'].includes(typeof record?.Id) || String(record.Id) !== id) {
+    if (!usableId(record?.Id) || String(record.Id) !== id) {
       throw fail('QuickBooks did not confirm the requested record type and Id.', 'ACCOUNTANT_NOT_FOUND', 404);
     }
     return record;
@@ -151,7 +175,7 @@ function createQboBroker({
   }
 
   // A saved change stays saved, whatever a later answer says.
-  const set = async (id, changes) => await Changes.findOneAndUpdate({ _id: id, ...(changes.status === 'saved' ? {} : { status: { $ne: 'saved' } }) }, { $set: changes }, { new: true }).lean() || Changes.findById(id).lean();
+  const set = async (row, changes) => await Changes.findOneAndUpdate(delivery(row), { $set: changes }, { new: true }).lean() || Changes.findById(row._id).lean();
   function result(row, repeated = false) {
     if (row.status === 'saved') return { status: 'saved', key: row.key, id: row.qboId, entity: row.entity, record: row.record, summary: row.summary, ...(repeated ? { repeated: true } : {}), ...(row.bank ? { bank: row.bank } : {}) };
     return { status: row.status, key: row.key, entity: row.entity, error: row.error, intuitTid: row.intuitTid };
@@ -162,6 +186,7 @@ function createQboBroker({
     return serially(async () => {
       const { scope, ownerId } = await company();
       let row = await Changes.findById(id).lean();
+      if (row && (row.ownerId !== ownerId || row.realmId !== scope.realmId || row.environment !== scope.environment)) throw fail('This change belongs to another accountant.', 'ACCOUNTANT_COMPANY', 409);
       if (row && row.inputHash !== inputHash && row.status !== 'refused') throw fail('The key "' + input.key + '" already belongs to a different change (' + row.status + (row.qboId ? ', ' + row.entity + ' ' + row.qboId : '') + '). Use a new key for a new change.', 'ACCOUNTANT_KEY_USED', 409);
       if (row && ['saved', 'sending', 'unknown'].includes(row.status)) return { row, fresh: false };
       if (input.bankEventId) {
@@ -171,10 +196,11 @@ function createQboBroker({
       }
       const fields = { connectionId: scope.connectionId, ownerId, reason: input.reason, op: input.op, entity: input.entity, input: input.body, inputHash, allowRepeat: input.allowRepeat, bankEventId: input.bankEventId, status: 'preparing', error: null, httpStatus: null, intuitTid: null, turnId, at: new Date(now()), summary: summarize(input.entity, input.body) };
       if (!row) row = (await Changes.create({ _id: id, environment: scope.environment, realmId: scope.realmId, key: input.key, ...fields })).toObject();
-      else row = await Changes.findOneAndUpdate({ _id: id }, { $set: { ...fields, sends: 0, sentAt: null, requestId: null, body: null, endpoint: null }, $inc: { attempt: 1 }, $push: { history: { at: row.at, status: row.status, error: row.error, inputHash: row.inputHash } } }, { new: true }).lean();
+      else row = await Changes.findOneAndUpdate(delivery(row), { $set: { ...fields, sends: 0, sentAt: null, requestId: null, body: null, endpoint: null }, $inc: { attempt: 1 }, $push: { history: { at: row.at, status: row.status, error: row.error, inputHash: row.inputHash } } }, { new: true }).lean();
+      if (!row) throw fail('Another worker updated this change. Check its saved status first.', 'ACCOUNTANT_CHANGED', 409);
       if (input.op === 'create' && !input.allowRepeat) {
         const twin = await Changes.findOne({ environment: scope.environment, realmId: scope.realmId, inputHash, op: 'create', _id: { $ne: id }, status: { $in: ['preparing', 'sending', 'saved', 'unknown'] }, at: { $gte: new Date(now() - DAY) } }).lean();
-        if (twin) row = await set(id, { status: 'refused', error: 'The same ' + input.entity + ' was already sent today with key "' + twin.key + '" (' + twin.status + (twin.qboId ? ', Id ' + twin.qboId : '') + '). If a second identical one is really intended, send it again with allowRepeat: true.' });
+        if (twin) row = await set(row, { status: 'refused', error: 'The same ' + input.entity + ' was already sent today with key "' + twin.key + '" (' + twin.status + (twin.qboId ? ', Id ' + twin.qboId : '') + '). If a second identical one is really intended, send it again with allowRepeat: true.' });
       }
       return { row, fresh: row.status === 'preparing' };
     });
@@ -188,7 +214,7 @@ function createQboBroker({
     const last = row.sentAt instanceof Date ? row.sentAt.getTime() : NaN;
     return start <= last && last <= time && time - start < REPLAY_WITHIN;
   }
-  const delivery = row => ({ _id: row._id, status: row.status, attempt: row.attempt, requestId: row.requestId, sends: row.sends });
+  const delivery = row => ({ _id: row._id, ownerId: row.ownerId, connectionId: row.connectionId, environment: row.environment, realmId: row.realmId, status: row.status, attempt: row.attempt, requestId: row.requestId, sends: row.sends });
   const unresolved = async row => await Changes.findOneAndUpdate(delivery(row), {
     $set: { status: 'unknown', error: 'The original request cannot be safely repeated. Check QuickBooks for the record, then settle this key.' },
   }, { new: true }).lean() || Changes.findById(row._id).lean();
@@ -197,6 +223,8 @@ function createQboBroker({
     const url = client.apiBase + '/' + row.endpoint + (row.endpoint.includes('?') ? '&' : '?') + MINOR + '&requestid=' + row.requestId;
     await client.ensureFreshToken();
     return slot({ environment: scope.environment, realmId: scope.realmId }, () => caller(async () => {
+      // A lease can expire or the owner can press Stop while the request waits.
+      try { await authorize(); } catch { return expired; }
       // Token refresh and the company request queue can both cross the deadline.
       if (!withinWindow(row, now())) return expired;
       const kind = client._meterRequest?.('POST', row.endpoint, 'attempts', undefined, 'accountant-agent');
@@ -213,7 +241,11 @@ function createQboBroker({
     if (!['preparing', 'sending', 'unknown'].includes(row.status)) return row;
     let unanswered = row.sends > 0, refreshed = false, throttled = 0;
     for (let attempt = 0; attempt < 8; attempt++) {
-      const { client, scope } = await company();
+      const { client, scope, ownerId } = await company();
+      if (row.ownerId !== ownerId || row.realmId !== scope.realmId || row.environment !== scope.environment) throw fail('The change belongs to another accountant.', 'ACCOUNTANT_COMPANY', 409);
+      const { stoppedAt } = agent();
+      if (row.connectionId !== scope.connectionId || stoppedAt && row.at <= stoppedAt ||
+          row._id !== idFor(row.key) || row.requestId !== row._id.slice(0, 40) + '-' + row.attempt) return unresolved(row);
       const time = now();
       if (row.status !== 'preparing' && (!withinWindow(row, time) || !row.endpoint || !row.requestId || (!upload && !row.body))) return unresolved(row);
       const next = await Changes.findOneAndUpdate(delivery(row), { $set: { status: 'sending', sentAt: new Date(time) }, $inc: { sends: 1 } }, { new: true }).lean();
@@ -226,29 +258,37 @@ function createQboBroker({
       const headers = response?.headers || {}, tid = client._extractIntuitTid?.(headers, response?.intuit_tid) || null;
       if (!lost && status === 401 && !refreshed) { refreshed = true; await client.ensureFreshToken({ force: true }); continue; }
       if (!lost && status === 429 && throttled < 4) { throttled++; await pause(Math.min(60000, (Number(headers['retry-after']) || 10) * 1000 * throttled)); continue; }
-      const record = !lost && status >= 200 && status < 300 && !fault ? (row.op === 'attach' ? payload?.AttachableResponse?.[0]?.Attachable : recordIn(row.entity, payload)) : null;
-      if (record?.Id !== undefined || record && ['preferences', 'companyinfo'].includes(row.entity.toLowerCase())) return saved(row, record, status, tid);
       const uploadFault = row.op === 'attach' ? faultOf(payload?.AttachableResponse?.[0]) : null;
       const refusal = fault || uploadFault;
+      if (!lost && status >= 200 && status < 300) {
+        const record = row.op === 'attach' ? payload?.AttachableResponse?.[0]?.Attachable : recordIn(row.entity, payload);
+        if (!refusal && confirms(row, record)) return saved(row, record, status, tid);
+        if (!refusal || record) return set(row, { status: 'unknown', httpStatus: status, intuitTid: tid, error: 'QuickBooks did not confirm the expected record and operation. Check the record before settling this key.' });
+      }
       if (!lost && (status >= 400 && status < 500 || refusal)) {
         // Only the first answer can prove that nothing was saved.
-        if (unanswered) return set(row._id, { status: 'unknown', httpStatus: status, intuitTid: tid, error: 'An earlier copy of this request got no answer and QuickBooks now says: ' + (refusal?.text || 'HTTP ' + status) + '. It may already be saved. Look it up, then settle this key.' });
-        return set(row._id, { status: 'refused', httpStatus: status, intuitTid: tid, error: refusal?.text || 'QuickBooks refused the request (HTTP ' + status + ').' });
+        if (unanswered) return set(row, { status: 'unknown', httpStatus: status, intuitTid: tid, error: 'An earlier copy of this request got no answer and QuickBooks now says: ' + (refusal?.text || 'HTTP ' + status) + '. It may already be saved. Look it up, then settle this key.' });
+        return set(row, { status: 'refused', httpStatus: status, intuitTid: tid, error: refusal?.text || 'QuickBooks refused the request (HTTP ' + status + ').' });
       }
       // No definite answer. The same requestid makes QuickBooks return the first result instead of saving again.
       unanswered = true;
-      if (row.op === 'attach') return set(row._id, { status: 'unknown', httpStatus: status, intuitTid: tid, error: 'QuickBooks gave no clear answer to the upload. Query Attachable for the file name, then settle this key.' });
+      if (row.op === 'attach') return set(row, { status: 'unknown', httpStatus: status, intuitTid: tid, error: 'QuickBooks gave no clear answer to the upload. Query Attachable for the file name, then settle this key.' });
       if (attempt < 2) { await pause(attempt ? 8000 : 2000); continue; }
-      return set(row._id, { status: 'unknown', httpStatus: status, intuitTid: tid, error: 'QuickBooks gave no clear answer' + (lost ? ' (' + redactLogSecrets(lost.message).slice(0, 200) + ')' : '') + '. Send the same key again to finish it; that cannot save it twice.' });
+      return set(row, { status: 'unknown', httpStatus: status, intuitTid: tid, error: 'QuickBooks gave no clear answer' + (lost ? ' (' + redactLogSecrets(lost.message).slice(0, 200) + ')' : '') + '. Send the same key again to finish it; that cannot save it twice.' });
     }
-    return set(row._id, { status: 'unknown', error: 'QuickBooks is limiting requests. Send the same key again shortly; that cannot save it twice.' });
+    return set(row, { status: 'unknown', error: 'QuickBooks is limiting requests. Send the same key again shortly; that cannot save it twice.' });
   }
 
   async function saved(row, record, httpStatus, intuitTid) {
     const changes = { status: 'saved', record, qboId: record.Id === undefined ? null : String(record.Id), httpStatus, intuitTid, error: null, summary: summarize(row.entity, row.op === 'delete' ? row.before : record) };
     let next = null;
     // QuickBooks has it. Keep trying to write that down; if storage stays down, the unanswered request is replayed later.
-    for (let n = 0; !next; n++) { try { next = await set(row._id, changes); } catch (error) { if (n >= 4) throw error; await pause(500 * 2 ** n); } }
+    for (let n = 0; !next; n++) {
+      try {
+        next = await Changes.findOneAndUpdate(delivery(row), { $set: changes }, { new: true }).lean();
+        if (!next) return Changes.findById(row._id).lean(); // a newer attempt or another settlement won
+      } catch (error) { if (n >= 4) throw error; await pause(500 * 2 ** n); }
+    }
     try {
       await audit(next.ownerId, next.realmId, 'Accountant: ' + next.op + ' ' + next.summary, { actionType: 'ai_executed', tool: 'accountant', inputParams: { key: next.key, reason: next.reason, entity: next.entity, op: next.op }, beforeState: next.before || undefined, afterState: record, aiDriven: true });
     } catch { /* the change itself is already recorded */ }
@@ -316,15 +356,18 @@ function createQboBroker({
   async function settleNow(key, { id, notSaved }) {
     const row = await Changes.findById(idFor(String(key || ''))).lean();
     if (!row) throw fail('No change has that key.', 'ACCOUNTANT_NOT_FOUND', 404);
+    const { scope, ownerId } = await company();
+    if (row.ownerId !== ownerId || row.connectionId !== scope.connectionId || row.realmId !== scope.realmId || row.environment !== scope.environment) throw fail('The change belongs to another accountant or connection.', 'ACCOUNTANT_COMPANY', 409);
     if (row.status !== 'unknown') return result(row);
     if (typeof notSaved !== 'boolean' || (notSaved && id !== null)) throw fail('Give either the confirmed Id or notSaved: true, never both.');
-    if (notSaved) return result(await set(row._id, { status: 'refused', error: 'Checked in QuickBooks: it was not saved.' }));
+    if (notSaved) return result(await set(row, { status: 'refused', error: 'Checked in QuickBooks: it was not saved.' }));
     const target = ['string', 'number'].includes(typeof id) ? String(id) : '';
     if (!/^\d{1,30}$/.test(target)) throw fail('Say what you found: the Id if the change is there, or notSaved: true.');
     const own = row.op === 'create' || row.op === 'attach' ? null : JSON.parse(row.body || '{}').Id;
     if (own && own !== target) throw fail('This change was to ' + row.entity + ' ' + own + '.');
-    if (row.op === 'delete') return result(await saved(row, { Id: target, status: 'Deleted' }, null, null));
     const record = await byId(row.entity, target);
+    if (!confirms(row, record)) throw fail('QuickBooks did not confirm the expected record and operation. The change is still unresolved.', 'ACCOUNTANT_NOT_FOUND', 404);
+    await authorize();
     return result(await saved(row, record, null, null));
   }
 
@@ -373,14 +416,16 @@ function createQboBroker({
 
   // After a restart: finish what was in the air. Repeating the same request cannot save it twice.
   async function recover() {
-    const { environment: env, realmId } = agent(), base = { environment: env, realmId }, began = new Date(now());
+    await authorize();
+    const { environment, realmId, ownerId } = agent(), base = { environment, realmId, ownerId }, began = new Date(now());
     await Changes.updateMany({ ...base, status: 'preparing', at: { $lt: began } }, { $set: { status: 'refused', error: 'The app stopped before this was sent. Nothing was saved; send it again.' } });
     const open = await Changes.find({ ...base, status: 'sending' }).sort({ at: 1 }).limit(500).lean();
     for (const { _id } of open) await alone(_id, async () => {
       const row = await Changes.findById(_id).lean();
-      if (row.status !== 'sending') return; // the accountant already repeated it
+      if (row?.status !== 'sending' || row.ownerId !== ownerId || row.realmId !== realmId || row.environment !== environment) return;
+      await authorize();
       if (row.op === 'attach') await unresolved(row);
-      else await send(row).catch(() => set(row._id, { status: 'unknown', error: 'The app stopped before QuickBooks answered. Send the same key again to finish it.' }));
+      else await send(row).catch(() => unresolved(row));
     });
     return open.length;
   }

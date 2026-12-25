@@ -23,6 +23,10 @@ const schema = new mongoose.Schema({
   engines: { type: mongoose.Schema.Types.Mixed, default: () => ({}) },
   lastEngine: { type: String, default: null },
   seq: { type: Number, default: 0 },
+  // A stop is durable even if the provider or database goes away during cancellation.
+  stopThrough: { type: Number, default: 0 },
+  stoppedAt: { type: Date, default: null },
+  mirror: { type: mongoose.Schema.Types.Mixed, default: null },
   next: { type: mongoose.Schema.Types.Mixed, default: null }, // { at, why, by }
   turn: { type: mongoose.Schema.Types.Mixed, default: null }, // { id, kind, startedAt }
   child: { type: mongoose.Schema.Types.Mixed, default: null }, // { pid, startedMs } of the running session

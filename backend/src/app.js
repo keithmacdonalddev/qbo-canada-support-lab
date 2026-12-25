@@ -77,6 +77,8 @@ function createApp(options = {}) {
       app: 'test-data-lab',
       status: databaseConnected ? 'ok' : 'unavailable',
       database: databaseConnected ? 'connected' : 'disconnected',
+      // The local supervisor only needs the state, never the company or turn.
+      accountant: options.accountantHealth?.() || 'starting',
       timestamp: new Date().toISOString(),
     })
   })
