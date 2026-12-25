@@ -2,6 +2,7 @@
 // The bank-first side of the simulated bank: large, long histories that begin at the bank. The
 // accountant decides what happened; the bank keeps it, makes the feed files and the statements.
 const crypto = require('node:crypto');
+const { verifyBooks } = require('./bank-ledger-proof');
 const fail = (message, status = 400) => Object.assign(new Error(message), { code: 'BANKING_REQUEST', status });
 const sha = value => crypto.createHash('sha256').update(value).digest('hex');
 const DAY = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/, MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
@@ -67,24 +68,48 @@ function createBankBook({ scope, broker = null, models = null, otherLedger = nul
     return row;
   }
   // Totals per month, with running balances, for every month from opening to now.
-  async function monthsOf(account) {
-    const sums = new Map((await Lines.aggregate([{ $match: { account: account._id } }, { $group: { _id: { $substrBytes: ['$date', 0, 7] }, lines: { $sum: 1 }, inMinor: { $sum: { $max: ['$amountMinor', 0] } }, outMinor: { $sum: { $min: ['$amountMinor', 0] } } } }])).map(r => [r._id, r]));
+  const bankRows = account => Lines.find({ account: account._id }, { _id: 0, date: 1, amountMinor: 1 }).lean();
+  async function monthsOf(account, rows = null) {
+    // Project only dates and amounts. Recompute the fingerprint on reads so a
+    // replacement with equal counts and totals cannot reuse an earlier result.
+    const sums = new Map();
+    for (const row of rows || await bankRows(account)) {
+      const month = row.date.slice(0, 7);
+      if (!sums.has(month)) sums.set(month, { lines: 0, inMinor: 0, outMinor: 0, keys: [] });
+      const bucket = sums.get(month);
+      bucket.lines++;
+      bucket[row.amountMinor > 0 ? 'inMinor' : 'outMinor'] += row.amountMinor;
+      bucket.keys.push(row.date + ':' + row.amountMinor);
+    }
     const months = [], sign = account.kind === 'card' ? -1 : 1;
-    // Records are often dated a day or two before the bank line, sometimes in the month before, so a month
-    // is done when everything up to its end is. An opening balance is a record without a bank line.
-    let balance = account.openingMinor, allLines = 0, allReconciled = account.openingMinor ? -1 : 0;
+    let balance = account.openingMinor;
     for (let month = account.openedOn.slice(0, 7), last = today().slice(0, 7); month <= last; month = nextMonth(month)) {
       const s = sums.get(month) || { lines: 0, inMinor: 0, outMinor: 0 }, openingMinor = balance;
       balance += sign * (s.inMinor + s.outMinor);
-      const books = account.books?.months?.[month], statement = Boolean(account.lockedThrough && monthEnd(month) <= account.lockedThrough);
-      allLines += s.lines; allReconciled += books?.reconciled || 0;
-      months.push({ month, lines: s.lines, inMinor: s.inMinor, outMinor: -s.outMinor, openingMinor, closingMinor: balance, statement, done: statement && allLines > 0 && allReconciled >= allLines, inQuickBooks: books?.lines || 0, reconciled: books?.reconciled || 0 });
+      const statement = Boolean(account.lockedThrough && monthEnd(month) <= account.lockedThrough);
+      const books = account.books, checked = books?.months?.[month];
+      let proof = { status: 'unchecked' };
+      if (books?.failedAt) proof = { status: 'unavailable' };
+      else if (checked && books.version !== 2) proof = { status: 'legacy' };
+      else if (checked) {
+        // A later statement or bank edit cannot inherit an older positive result.
+        proof = checked.bankHash !== sha((s.keys || []).sort().join('|')) || checked.bankLines !== s.lines || checked.bankOpeningMinor !== openingMinor ||
+          checked.bankClosingMinor !== balance || checked.statement !== statement
+          ? { status: 'stale' } : checked;
+      }
+      const done = statement && proof.status === 'verified' && proof.balanceMatches === true &&
+        !proof.missing && !proof.extra && !proof.duplicates && !proof.unmarked &&
+        proof.matched === s.lines && proof.reconciled === s.lines && s.lines > 0;
+      months.push({ month, lines: s.lines, inMinor: s.inMinor, outMinor: -s.outMinor, openingMinor, closingMinor: balance, statement, done,
+        inQuickBooks: proof.matched || 0, reconciled: proof.reconciled || 0, proof });
     }
     return months;
   }
   function overview(account, months) {
     const done = months.filter(m => m.done).length, sum = name => months.reduce((n, m) => n + m[name], 0);
-    return { accountId: account.accountId, name: account.name, kind: account.kind, currency: account.currency, openedOn: account.openedOn, balanceMinor: months.at(-1)?.closingMinor ?? account.openingMinor,
+    const proofStatus = ['unavailable', 'legacy', 'mismatch', 'stale', 'unchecked', 'pending', 'verified']
+      .find(status => months.some(m => m.proof.status === status));
+    return { proofStatus, accountId: account.accountId, name: account.name, kind: account.kind, currency: account.currency, openedOn: account.openedOn, balanceMinor: months.at(-1)?.closingMinor ?? account.openingMinor,
       lines: sum('lines'), inQuickBooks: sum('inQuickBooks'), reconciled: sum('reconciled'), months: months.length, monthsReconciled: done, statementsThrough: account.lockedThrough, feedsMade: account.feeds.length, booksCheckedAt: account.books?.at || null };
   }
   const rowsBetween = (account, from, to) => Lines.find({ account: account._id, date: { $gte: from, $lte: to } }).sort({ date: 1, amountMinor: -1, _id: 1 }).lean();
@@ -96,15 +121,18 @@ function createBankBook({ scope, broker = null, models = null, otherLedger = nul
 
   // A feed line recorded as a transfer on the QuickBooks screen also moves money at the other account.
   // When that one is an older account, its bank hears of it here.
-  async function otherSides(account) {
+  async function otherSides(account, ensureScope) {
     if (!broker.adopt) return [];
     const since = new Date(new Date(account.books?.transfersFrom || account.createdAt || account.openedOn).getTime() - 3600000).toISOString().slice(0, 19) + 'Z', told = [];
     for (const [entity, from, to] of [['Transfer', 'FromAccountRef', 'ToAccountRef'], ['CreditCardPayment', 'BankAccountRef', 'CreditCardAccountRef']]) {
       for (let start = 1, rows; start === 1 || rows.length === 1000; start += 1000) {
+        ensureScope();
         rows = await broker.query("select * from " + entity + " where MetaData.CreateTime >= '" + since + "' startposition " + start + ' maxresults 1000');
+        ensureScope();
         for (const record of rows) {
           const sides = [record[from]?.value, record[to]?.value].map(String), other = sides.find(id => id !== account.accountId);
           if (!sides.includes(account.accountId) || !/^\d+$/.test(other || '') || await Accounts.findById(keyOf(other)).lean()) continue;
+          ensureScope();
           const row = await broker.adopt({ entity, record, reason: 'Recorded on the QuickBooks bank feed screen for ' + account.name });
           if (row) told.push({ entity, id: row.qboId, date: record.TxnDate, otherAccountId: other, bank: row.bank || 'will be retried' });
         }
@@ -199,20 +227,33 @@ function createBankBook({ scope, broker = null, models = null, otherLedger = nul
       if (!m.statement) throw fail('The statement for ' + month + ' has not been issued yet.', 404);
       return { name: 'statement-' + account.accountId + '-' + month + '.pdf', type: 'application/pdf', bytes: statementPdf({ account, month, rows, openingMinor: m.openingMinor, closingMinor: m.closingMinor }) };
     },
-    // Counted from QuickBooks itself: what arrived and what carries the reconciled mark.
-    async checkBooks(accountId) {
-      const account = await find(accountId), months = {}, began = new Date(), transfers = await otherSides(account);
-      for (let year = Number(account.openedOn.slice(0, 4)), last = Number(today().slice(0, 4)); year <= last; year++) {
-        const report = await broker.report('GeneralLedger', { account: account.accountId, start_date: year + '-01-01', end_date: year + '-12-31', columns: 'tx_date,txn_type,is_cleared' });
-        const at = name => (report.Columns?.Column || []).findIndex(c => (c.MetaData || []).some(m => m.Name === 'ColKey' && m.Value === name));
-        const date = at('tx_date'), mark = at('is_cleared');
-        if (date < 0 || mark < 0) throw fail('QuickBooks did not return the reconciled marks.', 502);
-        const walk = rows => { for (const r of rows || []) { if (r.Rows?.Row) walk(r.Rows.Row); const c = r.ColData; if (!c || !isDay(c[date]?.value)) continue; const m = months[c[date].value.slice(0, 7)] ||= { lines: 0, cleared: 0, reconciled: 0 }; m.lines++; if (c[mark]?.value === 'R') m.reconciled++; else if (c[mark]?.value === 'C') m.cleared++; } };
-        walk(report.Rows?.Row);
+    checkBooks: accountId => oneAtATime(async () => {
+      const account = await find(accountId), began = new Date(), through = today();
+      const ensureScope = () => {
+        if (account._id !== keyOf(account.accountId)) throw fail('The company changed during the bank check.', 409);
+      };
+      ensureScope();
+      const filter = { _id: account._id, 'books.at': account.books?.at || null, lockedThrough: account.lockedThrough };
+      let months, transfers;
+      try {
+        transfers = await otherSides(account, ensureScope);
+        const bank = await bankRows(account);
+        ensureScope();
+        months = await verifyBooks({ account, bank, through, sha, months: await monthsOf(account, bank),
+          report: (name, options) => { ensureScope(); return broker.report(name, options); } });
+      } catch (error) {
+        ensureScope();
+        // Keep the preceding observation and transfer watermark for investigation.
+        // A failed refresh must not continue to show green statements.
+        await Accounts.updateOne(filter, { $set: { books: { ...account.books, failedAt: began } } });
+        throw error;
       }
-      await Accounts.updateOne({ _id: account._id }, { $set: { books: { at: began, transfersFrom: began, months } } });
+      ensureScope();
+      const saved = await Accounts.updateOne(filter, { $set: { books: { version: 2, at: began, transfersFrom: began, months } } });
+      if (saved?.matchedCount === 0) throw fail('A newer bank check or statement was saved. Check again.', 409);
+      ensureScope();
       return { ...await api.months(accountId), ...(transfers.length ? { transfers } : {}) };
-    },
+    }),
   };
   return api;
 }
